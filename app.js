@@ -1,0 +1,563 @@
+// 経過写真ツール — 写真も数字もこの端末の中だけ（IndexedDB）に保存する
+const MP = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = {
+  face: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+  pose: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+};
+const CLINIC = "S鍼灸整骨院";
+const $ = (id) => document.getElementById(id);
+
+// ---------- 保存（IndexedDB） ----------
+let dbp;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => {
+    const r = indexedDB.open("keika-shashin", 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore("patients", { keyPath: "id" });
+      const s = d.createObjectStore("photos", { keyPath: "id" });
+      s.createIndex("patient", "patientId");
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbp;
+}
+async function tx(store, mode, fn) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const t = d.transaction(store, mode);
+    const out = fn(t.objectStore(store));
+    t.oncomplete = () => res(out && "result" in out ? out.result : out);
+    t.onerror = () => rej(t.error);
+  });
+}
+const put = (s, v) => tx(s, "readwrite", (o) => o.put(v));
+const del = (s, k) => tx(s, "readwrite", (o) => o.delete(k));
+const all = (s) => tx(s, "readonly", (o) => o.getAll());
+const photosOf = (pid) => tx("photos", "readonly", (o) => o.index("patient").getAll(pid));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+if (navigator.storage?.persist) navigator.storage.persist();
+
+// ---------- AI（顔・体の目印さがし） ----------
+let vision, detectors = {};
+async function detector(kind) {
+  if (detectors[kind]) return detectors[kind];
+  const lib = await import(`${MP}/vision_bundle.mjs`);
+  vision ??= await lib.FilesetResolver.forVisionTasks(`${MP}/wasm`);
+  const make = async (delegate) => kind === "face"
+    ? lib.FaceLandmarker.createFromOptions(vision, { baseOptions: { modelAssetPath: MODEL.face, delegate }, runningMode: "IMAGE", numFaces: 1 })
+    : lib.PoseLandmarker.createFromOptions(vision, { baseOptions: { modelAssetPath: MODEL.pose, delegate }, runningMode: "IMAGE", numPoses: 1 });
+  try { detectors[kind] = await make("GPU"); } catch { detectors[kind] = await make("CPU"); }
+  return detectors[kind];
+}
+async function findLandmarks(img, mode) {
+  const kind = mode === "face" ? "face" : "pose";
+  const d = await detector(kind);
+  const r = d.detect(img);
+  const lm = kind === "face" ? r.faceLandmarks?.[0] : r.landmarks?.[0];
+  if (!lm) return null;
+  return lm.map((p) => [+p.x.toFixed(5), +p.y.toFixed(5), +(p.visibility ?? 1).toFixed(3)]);
+}
+
+// ---------- 数字の計算 ----------
+// 患者さんと向かい合って撮る前提：画像の左＝患者さんの右
+const deg = (r) => (r * 180) / Math.PI;
+const tilt = (a, b) => deg(Math.atan2(b.y - a.y, b.x - a.x)); // ＋なら画像右（患者さんの左）が下
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function distToLine(p, a, b) {
+  return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / dist(a, b);
+}
+const P = (ph) => (i) => ({ x: ph.lm[i][0] * ph.w, y: ph.lm[i][1] * ph.h, v: ph.lm[i][2] });
+
+function sideOf(ph) {
+  const p = P(ph);
+  const vis = (ids) => ids.reduce((s, i) => s + p(i).v, 0);
+  const L = vis([7, 11, 23, 27]) >= vis([8, 12, 24, 28]);
+  const ids = L ? { ear: 7, sh: 11, hip: 23, knee: 25, ank: 27 } : { ear: 8, sh: 12, hip: 24, knee: 26, ank: 28 };
+  const fwd = Math.sign(p(0).x - p(ids.ear).x) || 1; // 鼻のある方が前
+  return { ids, fwd };
+}
+
+// 各項目: key, 名前, 単位, 説明, better: "zero"(0に近いほど良い) | "none"
+const METRICS = {
+  face: [
+    { key: "eye", name: "目の高さの左右差", unit: "°", better: "zero", side: true },
+    { key: "mouth", name: "口角の高さの左右差", unit: "°", better: "zero", side: true },
+    { key: "balance", name: "顔の左右のはば差", unit: "%", better: "zero", wide: true },
+    { key: "ratio", name: "顔のはば÷長さ", unit: "", better: "none" },
+  ],
+  front: [
+    { key: "shoulder", name: "肩の高さの左右差", unit: "°", better: "zero", side: true },
+    { key: "pelvis", name: "腰（骨盤）の高さの左右差", unit: "°", better: "zero", side: true },
+    { key: "head", name: "頭の傾き", unit: "°", better: "zero", side: true },
+    { key: "shift", name: "上半身の左右のずれ", unit: "%", better: "zero", shift: true },
+  ],
+  side: [
+    { key: "headFwd", name: "頭の前への出かた", unit: "°", better: "zero", fwd: true },
+    { key: "trunk", name: "上半身の前への傾き", unit: "°", better: "zero", fwd: true },
+    { key: "pelvisPos", name: "腰の前後の位置", unit: "°", better: "zero", fwd: true },
+  ],
+};
+function computeMetrics(ph) {
+  if (!ph.lm) return null;
+  const p = P(ph);
+  if (ph.mode === "face") {
+    const cR = p(234), cL = p(454), top = p(10), chin = p(152), bridge = p(168);
+    const dR = distToLine(cR, bridge, chin), dL = distToLine(cL, bridge, chin);
+    return {
+      eye: tilt(p(33), p(263)),
+      mouth: tilt(p(61), p(291)),
+      balance: ((dL - dR) / ((dL + dR) / 2)) * 100, // ＋なら患者さんの左が広い
+      ratio: dist(cR, cL) / dist(top, chin),
+      yaw: ((p(1).x - mid(cR, cL).x) / dist(cR, cL)) * 100, // 顔の向き（0なら正面）
+    };
+  }
+  if (ph.mode === "front") {
+    const shM = mid(p(11), p(12)), hipM = mid(p(23), p(24));
+    const seen = (...ids) => ids.every((i) => p(i).v >= 0.5); // 写っていない所は数字を出さない
+    return {
+      shoulder: seen(11, 12) ? tilt(p(12), p(11)) : null,
+      pelvis: seen(23, 24) ? tilt(p(24), p(23)) : null,
+      head: seen(7, 8) ? tilt(p(8), p(7)) : null,
+      shift: seen(11, 12, 23, 24) ? ((shM.x - hipM.x) / dist(shM, hipM)) * 100 : null, // ＋なら患者さんの左へ
+    };
+  }
+  const { ids, fwd } = sideOf(ph);
+  const ear = p(ids.ear), sh = p(ids.sh), hip = p(ids.hip), ank = p(ids.ank);
+  const lean = (top, bot) => (top.v < 0.5 || bot.v < 0.5 ? null : deg(Math.atan2(fwd * (top.x - bot.x), bot.y - top.y))); // ＋なら前へ
+  return { headFwd: lean(ear, sh), trunk: lean(sh, hip), pelvisPos: lean(hip, ank) };
+}
+function describe(m, v) {
+  if (v == null || isNaN(v)) return "—";
+  const a = Math.abs(v);
+  const n = m.unit === "" ? v.toFixed(2) : a.toFixed(1) + m.unit;
+  if (m.unit === "" || a < 0.3) return n;
+  if (m.side) return `${v > 0 ? "左" : "右"}が下 ${n}`;
+  if (m.wide) return `${v > 0 ? "左" : "右"}が広い ${n}`;
+  if (m.shift) return `${v > 0 ? "左" : "右"}へ ${n}`;
+  if (m.fwd) return `${v > 0 ? "前" : "後ろ"}へ ${n}`;
+  return n;
+}
+function judge(m, a, b) {
+  if (m.better !== "zero" || a == null || b == null) return { t: "", c: "neu" };
+  const d = Math.abs(a) - Math.abs(b);
+  const th = m.unit === "%" ? 1.5 : 0.7;
+  if (d > th) return { t: `差が ${d.toFixed(1)}${m.unit} 縮小`, c: "good" };
+  if (d < -th) return { t: `差が ${(-d).toFixed(1)}${m.unit} 拡大`, c: "bad" };
+  return { t: "ほぼ同じ", c: "neu" };
+}
+
+// ---------- そろえて描く ----------
+// 基準点と基準の長さをそろえる（回転はしない＝傾きの数字を消さないため）
+function anchorOf(ph) {
+  if (!ph.lm) return null;
+  const p = P(ph);
+  if (ph.mode === "face") return { a: p(168), L: dist(p(10), p(152)), fx: 0.5, fy: 0.4, t: 0.36 };
+  if (ph.mode === "front") {
+    const s = mid(p(11), p(12)), h = mid(p(23), p(24));
+    const L = p(23).v >= 0.5 && p(24).v >= 0.5 ? dist(s, h) : dist(p(11), p(12)) * 1.4;
+    return { a: s, L, fx: 0.5, fy: 0.26, t: 0.26 };
+  }
+  const { ids } = sideOf(ph);
+  return { a: p(ids.sh), L: dist(p(ids.sh), p(ids.hip)), fx: 0.5, fy: 0.26, t: 0.26 };
+}
+function placement(ph, W, H) {
+  const an = anchorOf(ph);
+  if (!an || !an.L) { const k = Math.max(W / ph.w, H / ph.h); return { k, dx: (W - ph.w * k) / 2, dy: (H - ph.h * k) / 2 }; }
+  const k = (an.t * H) / an.L;
+  return { k, dx: W * an.fx - an.a.x * k, dy: H * an.fy - an.a.y * k };
+}
+const imgCache = new Map();
+function loadImg(ph) {
+  if (imgCache.has(ph.id)) return imgCache.get(ph.id);
+  const pr = new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = URL.createObjectURL(ph.blob); });
+  imgCache.set(ph.id, pr);
+  return pr;
+}
+async function drawAligned(cv, ph, lines, W = 900, H = 1200) {
+  cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  c.fillStyle = "#e9e5da"; c.fillRect(0, 0, W, H);
+  const img = await loadImg(ph);
+  const pl = placement(ph, W, H);
+  c.drawImage(img, pl.dx, pl.dy, ph.w * pl.k, ph.h * pl.k);
+  if (lines && ph.lm) drawLines(c, ph, pl, W, H);
+}
+function drawLines(c, ph, pl, W, H) {
+  const p0 = P(ph);
+  const p = (i) => { const q = p0(i); return { x: q.x * pl.k + pl.dx, y: q.y * pl.k + pl.dy }; };
+  const lw = W / 220;
+  const seg = (a, b, col, ext = 0) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    c.strokeStyle = col; c.lineWidth = lw; c.beginPath();
+    c.moveTo(a.x - dx * ext, a.y - dy * ext); c.lineTo(b.x + dx * ext, b.y + dy * ext); c.stroke();
+  };
+  const dot = (a, col) => { c.fillStyle = col; c.beginPath(); c.arc(a.x, a.y, lw * 1.6, 0, 7); c.fill(); };
+  const hline = (y) => { c.setLineDash([lw * 3, lw * 3]); c.strokeStyle = "#ffffffcc"; c.lineWidth = lw * 0.6; c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); c.setLineDash([]); };
+  const vline = (x) => { c.setLineDash([lw * 3, lw * 3]); c.strokeStyle = "#ffffffcc"; c.lineWidth = lw * 0.6; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); c.setLineDash([]); };
+  const Y = "#ffd400", B = "#3fa9f5", R = "#ff5a5a";
+  if (ph.mode === "face") {
+    const e1 = p(33), e2 = p(263), m1 = p(61), m2 = p(291);
+    hline(mid(e1, e2).y); hline(mid(m1, m2).y); vline(p(168).x);
+    seg(e1, e2, Y, 0.25); seg(m1, m2, B, 0.4); seg(p(168), p(152), R, 0.15);
+    [e1, e2, m1, m2, p(234), p(454)].forEach((q) => dot(q, "#fff"));
+  } else if (ph.mode === "front") {
+    const s1 = p(12), s2 = p(11), h1 = p(24), h2 = p(23), a1 = p(8), a2 = p(7);
+    const hipOk = p0(23).v >= 0.5 && p0(24).v >= 0.5;
+    hline(mid(s1, s2).y); seg(a1, a2, R, 0.3); seg(s1, s2, Y, 0.15);
+    [s1, s2, a1, a2].forEach((q) => dot(q, "#fff"));
+    if (hipOk) { hline(mid(h1, h2).y); vline(mid(h1, h2).x); seg(h1, h2, B, 0.3); seg(mid(s1, s2), mid(h1, h2), "#fff"); [h1, h2].forEach((q) => dot(q, "#fff")); }
+  } else {
+    const { ids } = sideOf(ph);
+    const e = p(ids.ear), s = p(ids.sh), h = p(ids.hip), k = p(ids.knee), a = p(ids.ank);
+    vline(a.x);
+    seg(e, s, R); seg(s, h, Y); seg(h, k, B); seg(k, a, B);
+    [e, s, h, k, a].forEach((q) => dot(q, "#fff"));
+  }
+}
+
+// ---------- 画像の取り込み ----------
+async function toPhoto(source, sw, sh, mode, pid, date) {
+  // 3:4 の縦長に切り出し、長辺1600pxまでに縮める
+  let cw = sw, ch = sh;
+  if (cw / ch > 3 / 4) cw = ch * 3 / 4; else ch = cw * 4 / 3;
+  const scale = Math.min(1, 1600 / ch);
+  const W = Math.round(cw * scale), H = Math.round(ch * scale);
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  cv.getContext("2d").drawImage(source, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, W, H);
+  const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.88));
+  let lm = null;
+  try { lm = await findLandmarks(cv, mode); } catch (e) { console.error(e); }
+  const ph = { id: uid(), patientId: pid, mode, date: date || today(), created: Date.now(), w: W, h: H, blob, lm };
+  ph.metrics = computeMetrics(ph);
+  await put("photos", ph);
+  return ph;
+}
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const fmtDate = (d) => d.replace(/^\d{4}-0?(\d+)-0?(\d+)$/, "$1/$2");
+function busy(msg) { $("busyMsg").textContent = msg; $("busy").classList.toggle("hidden", !msg); }
+
+// ---------- 画面 ----------
+let cur = { patient: null, mode: "face", photos: [], a: null, b: null, view: "sbs" };
+const MODE_NAME = { face: "顔（正面）", front: "姿勢（正面）", side: "姿勢（横）" };
+
+function show(id) {
+  ["home", "menu", "patient"].forEach((s) => $(s).classList.toggle("hidden", s !== id));
+  $("back").classList.toggle("hidden", id === "home");
+  $("menuBtn").classList.toggle("hidden", id !== "home");
+  if (id === "home") { $("title").textContent = "経過写真"; renderHome(); }
+  if (id === "menu") $("title").textContent = "設定・バックアップ";
+  window.scrollTo(0, 0);
+}
+$("back").onclick = () => show("home");
+$("menuBtn").onclick = () => show("menu");
+
+async function renderHome() {
+  const ps = (await all("patients")).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const q = $("search").value.trim();
+  const list = $("plist"); list.textContent = "";
+  for (const p of ps.filter((p) => !q || p.name.includes(q))) {
+    const d = document.createElement("div"); d.className = "card";
+    const b = document.createElement("b"); b.textContent = p.name;
+    const s = document.createElement("small"); s.textContent = p.updated ? "最終 " + new Date(p.updated).toLocaleDateString("ja-JP") : "";
+    d.append(b, s, "›");
+    d.onclick = () => openPatient(p);
+    list.append(d);
+  }
+  if (!ps.length) list.innerHTML = '<p class="note">まだ患者さんがいません。上のボタンから追加してください。</p>';
+}
+$("search").oninput = renderHome;
+$("newPatient").onclick = async () => {
+  const name = prompt("患者さんの名前か番号（例：No.12 山田さん）");
+  if (!name?.trim()) return;
+  const p = { id: uid(), name: name.trim(), memo: "", created: Date.now(), updated: Date.now() };
+  await put("patients", p);
+  openPatient(p);
+};
+
+async function openPatient(p) {
+  cur.patient = p;
+  $("title").textContent = p.name;
+  $("pName").value = p.name; $("pMemo").value = p.memo || "";
+  show("patient");
+  $("title").textContent = p.name;
+  await loadMode(cur.mode);
+}
+$("pName").onchange = async () => { cur.patient.name = $("pName").value.trim() || cur.patient.name; $("title").textContent = cur.patient.name; await put("patients", cur.patient); };
+$("pMemo").onchange = async () => { cur.patient.memo = $("pMemo").value; await put("patients", cur.patient); };
+$("delPatient").onclick = async () => {
+  if (!confirm(`「${cur.patient.name}」さんの写真と記録をすべて削除します。元に戻せません。よろしいですか？`)) return;
+  for (const ph of await photosOf(cur.patient.id)) await del("photos", ph.id);
+  await del("patients", cur.patient.id);
+  show("home");
+};
+$("modeTabs").onclick = (e) => { const m = e.target.dataset.m; if (m) loadMode(m); };
+$("viewTabs").onclick = (e) => { const v = e.target.dataset.v; if (v) { cur.view = v; renderCompare(); } };
+
+async function loadMode(mode) {
+  cur.mode = mode;
+  [...$("modeTabs").children].forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
+  cur.photos = (await photosOf(cur.patient.id)).filter((p) => p.mode === mode).sort((a, b) => a.date.localeCompare(b.date) || (a.created || 0) - (b.created || 0));
+  cur.photos.forEach((p) => (p.metrics = computeMetrics(p))); // 計算式を直したときも最新の式で出す
+  cur.a = cur.photos[0]?.id; cur.b = cur.photos.at(-1)?.id;
+  renderStrip(); renderCompare();
+}
+function renderStrip() {
+  const s = $("strip"); s.textContent = "";
+  cur.photos.forEach((ph, i) => {
+    const f = document.createElement("figure");
+    if (ph.id === cur.a) f.classList.add("a");
+    if (ph.id === cur.b) f.classList.add("b");
+    const img = document.createElement("img");
+    loadImg(ph).then((im) => (img.src = im.src));
+    const cap = document.createElement("div"); cap.textContent = `${i + 1}回目 ${fmtDate(ph.date)}`;
+    const tag = document.createElement("span"); tag.className = "tag";
+    tag.textContent = ph.id === cur.a ? "前" : ph.id === cur.b ? "後" : ph.lm ? "" : "?";
+    const x = document.createElement("button"); x.className = "del"; x.textContent = "×";
+    x.onclick = async (e) => { e.stopPropagation(); if (confirm("この写真を削除しますか？（元に戻せません）")) { await del("photos", ph.id); loadMode(cur.mode); } };
+    img.onclick = () => { // タップで「前」「後」を入れかえて選ぶ
+      if (ph.id === cur.a || ph.id === cur.b) return;
+      const idx = cur.photos.indexOf(ph), ia = cur.photos.findIndex((p) => p.id === cur.a);
+      if (idx < ia) cur.a = ph.id; else cur.b = ph.id;
+      renderStrip(); renderCompare();
+    };
+    f.append(img, cap); if (tag.textContent) f.append(tag); f.append(x);
+    s.append(f);
+  });
+  const noLm = cur.photos.filter((p) => !p.lm).length;
+  $("stripNote").textContent = !cur.photos.length ? `${MODE_NAME[cur.mode]}の写真はまだありません。`
+    : (cur.photos.length < 2 ? "2回目を撮ると、前と後を比べられます。" : "写真をタップすると比べる回をえらべます。")
+      + (noLm ? `「?」の写真は${cur.mode === "face" ? "顔" : "体"}が見つからず、数字が出せません。` : "");
+}
+function fillSelect(sel, val) {
+  sel.textContent = "";
+  cur.photos.forEach((ph, i) => { const o = new Option(`${i + 1}回目（${fmtDate(ph.date)}）`, ph.id); sel.append(o); });
+  sel.value = val;
+}
+$("selA").onchange = () => { cur.a = $("selA").value; renderStrip(); renderCompare(); };
+$("selB").onchange = () => { cur.b = $("selB").value; renderStrip(); renderCompare(); };
+$("showLines").onchange = () => renderCompare();
+
+let slideX = 0.5;
+async function renderCompare() {
+  const ok = cur.photos.length >= 2;
+  $("cmpArea").classList.toggle("hidden", !ok);
+  if (!ok) return;
+  fillSelect($("selA"), cur.a); fillSelect($("selB"), cur.b);
+  const A = cur.photos.find((p) => p.id === cur.a), B = cur.photos.find((p) => p.id === cur.b);
+  const lines = $("showLines").checked;
+  [...$("viewTabs").children].forEach((b) => b.classList.toggle("on", b.dataset.v === cur.view));
+  $("vSbs").classList.toggle("hidden", cur.view !== "sbs");
+  $("vSlide").classList.toggle("hidden", cur.view !== "slide");
+  $("vOver").classList.toggle("hidden", cur.view !== "over");
+  if (cur.view === "sbs") {
+    await Promise.all([drawAligned($("cvA"), A, lines), drawAligned($("cvB"), B, lines)]);
+    $("capA").textContent = `前 ${fmtDate(A.date)}`; $("capB").textContent = `後 ${fmtDate(B.date)}`;
+  } else if (cur.view === "slide") {
+    await Promise.all([drawAligned($("cvS1"), A, lines), drawAligned($("cvS2"), B, lines)]);
+    setSlide(slideX);
+  } else {
+    const a = document.createElement("canvas"), b = document.createElement("canvas");
+    await Promise.all([drawAligned(a, A, lines), drawAligned(b, B, lines)]);
+    const o = $("cvO"); o.width = a.width; o.height = a.height;
+    const draw = () => { const c = o.getContext("2d"); c.globalAlpha = 1; c.drawImage(a, 0, 0); c.globalAlpha = $("overR").value / 100; c.drawImage(b, 0, 0); c.globalAlpha = 1; };
+    $("overR").oninput = draw; draw();
+  }
+  renderMetrics(A, B);
+  renderChart();
+}
+function setSlide(x) {
+  slideX = Math.min(1, Math.max(0, x));
+  $("cvS2").style.clipPath = `inset(0 0 0 ${slideX * 100}%)`;
+  $("handle").style.left = slideX * 100 + "%";
+}
+$("vSlide").addEventListener("pointerdown", (e) => {
+  const r = $("vSlide").getBoundingClientRect();
+  const mv = (ev) => setSlide((ev.clientX - r.left) / r.width);
+  mv(e);
+  const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); };
+  addEventListener("pointermove", mv); addEventListener("pointerup", up);
+});
+
+function renderMetrics(A, B) {
+  const t = $("mTable"); t.textContent = "";
+  const head = t.insertRow();
+  ["", "前", "後", "変化"].forEach((h) => { const th = document.createElement("th"); th.textContent = h; head.append(th); });
+  const turned = (ph) => cur.mode === "face" && Math.abs(ph.metrics?.yaw ?? 0) > 6;
+  for (const m of METRICS[cur.mode]) {
+    let a = A.metrics?.[m.key], b = B.metrics?.[m.key];
+    if (m.key === "balance") { if (turned(A)) a = null; if (turned(B)) b = null; }
+    const j = judge(m, a, b);
+    const r = t.insertRow();
+    [m.name, describe(m, a), describe(m, b)].forEach((v) => (r.insertCell().textContent = v));
+    const c = r.insertCell(); c.textContent = m.unit === "" && a != null && b != null ? `${(b - a >= 0 ? "+" : "")}${(b - a).toFixed(2)}` : j.t; c.className = j.c;
+  }
+  $("mNote").textContent = (cur.mode === "side" ? "0°に近いほど、耳・肩・腰・くるぶしが縦にそろっています。" : "0に近いほど左右がそろっています。「右・左」は患者さんから見た向きです。")
+    + " AIが写真から見つけた目印を結んだ線の角度・長さで、骨そのものの測定ではありません。撮り方でも変わる目安です。"
+    + (turned(A) || turned(B) ? " 顔が少し横を向いている写真があるため、「はば差」は出していません（正面を向いて撮ると出ます）。" : "");
+}
+function renderChart() {
+  const ms = METRICS[cur.mode].filter((m) => m.better === "zero");
+  const pts = cur.photos.filter((p) => p.metrics);
+  const val = (p, m) => { const v = p.metrics[m.key]; return v == null || (m.key === "balance" && Math.abs(p.metrics.yaw ?? 0) > 6) ? null : Math.abs(v); };
+  if (pts.length < 2) { $("chart").innerHTML = '<p class="note">数字の出た写真が2枚以上で表示します。</p>'; return; }
+  const W = 640, H = 260, L = 40, R = 14, T = 14, Bm = 44;
+  const cols = ["#e0a100", "#3f7fd6", "#d9534f", "#2e8b57"];
+  let maxV = 1;
+  ms.forEach((m) => pts.forEach((p) => (maxV = Math.max(maxV, val(p, m) ?? 0))));
+  maxV = Math.ceil(maxV);
+  const x = (i) => L + (i * (W - L - R)) / (pts.length - 1), y = (v) => T + (1 - v / maxV) * (H - T - Bm);
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-size="12" font-family="-apple-system,sans-serif">`;
+  for (let k = 0; k <= 2; k++) { const v = (maxV * k) / 2; s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#eee"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="#999">${v}</text>`; }
+  pts.forEach((p, i) => (s += `<text x="${x(i)}" y="${H - Bm + 16}" text-anchor="middle" fill="#999">${i + 1}回目</text>`));
+  ms.forEach((m, k) => {
+    let d = "", pen = false; // 測れなかった回は線をつながない
+    pts.forEach((p, i) => { const v = val(p, m); if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i)},${y(v)}`; pen = true; s += `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${cols[k]}"/>`; });
+    s += `<path d="${d}" fill="none" stroke="${cols[k]}" stroke-width="2.5"/>`;
+    s += `<rect x="${L + k * 150}" y="${H - 16}" width="10" height="10" fill="${cols[k]}"/><text x="${L + k * 150 + 14}" y="${H - 7}" fill="#555">${m.name.replace("の左右差", "").replace("顔の", "")}</text>`;
+  });
+  $("chart").innerHTML = s + "</svg>";
+  $("chart").insertAdjacentHTML("beforeend", '<p class="note">左右差・傾きの大きさ（0に近いほどそろっている）</p>');
+}
+
+// ---------- 結果シート ----------
+$("sheetBtn").onclick = async () => {
+  const A = cur.photos.find((p) => p.id === cur.a), B = cur.photos.find((p) => p.id === cur.b);
+  const ia = cur.photos.indexOf(A) + 1, ib = cur.photos.indexOf(B) + 1;
+  const W = 1080, H = 1500, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  c.fillStyle = "#fff8e1"; c.fillRect(0, 0, W, H);
+  c.fillStyle = "#f6c945"; c.fillRect(0, 0, W, 130);
+  c.fillStyle = "#2b2b2b"; c.font = "bold 46px -apple-system,'Hiragino Sans',sans-serif"; c.fillText(`${MODE_NAME[cur.mode]}の変化`, 50, 82);
+  c.font = "26px -apple-system,'Hiragino Sans',sans-serif"; c.textAlign = "right"; c.fillText(`${cur.patient.name} 様`, W - 50, 82); c.textAlign = "left";
+  const pw = 470, phh = 627, py = 170;
+  for (const [ph, x, label] of [[A, 50, `前　${ia}回目 ${fmtDate(A.date)}`], [B, 560, `後　${ib}回目 ${fmtDate(B.date)}`]]) {
+    const t = document.createElement("canvas"); await drawAligned(t, ph, true, pw * 2, phh * 2);
+    c.drawImage(t, x, py, pw, phh);
+    c.fillStyle = "#2b2b2b"; c.font = "bold 28px -apple-system,'Hiragino Sans',sans-serif"; c.fillText(label, x, py + phh + 40);
+  }
+  let y = py + phh + 100;
+  c.font = "bold 30px -apple-system,'Hiragino Sans',sans-serif"; c.fillText("数字で見る変化", 50, y); y += 20;
+  c.font = "26px -apple-system,'Hiragino Sans',sans-serif";
+  for (const m of METRICS[cur.mode]) {
+    y += 62;
+    c.strokeStyle = "#e8e0c8"; c.lineWidth = 2; c.beginPath(); c.moveTo(50, y + 20); c.lineTo(W - 50, y + 20); c.stroke();
+    let a = A.metrics?.[m.key], b = B.metrics?.[m.key];
+    if (m.key === "balance" && cur.mode === "face") { if (Math.abs(A.metrics?.yaw ?? 0) > 6) a = null; if (Math.abs(B.metrics?.yaw ?? 0) > 6) b = null; }
+    const j = judge(m, a, b);
+    c.fillStyle = "#2b2b2b"; c.fillText(m.name, 50, y);
+    c.fillStyle = "#777"; c.fillText(describe(m, a), 470, y); c.fillText("→", 690, y);
+    c.fillStyle = "#2b2b2b"; c.fillText(describe(m, b), 730, y);
+    if (j.c === "good") { c.fillStyle = "#2e8b57"; c.font = "bold 24px -apple-system,sans-serif"; c.textAlign = "right"; c.fillText("差が縮小", W - 50, y); c.textAlign = "left"; c.font = "26px -apple-system,'Hiragino Sans',sans-serif"; }
+  }
+  c.fillStyle = "#777"; c.font = "21px -apple-system,'Hiragino Sans',sans-serif";
+  c.fillText("※AIが写真から見つけた目印で測った目安です（診断ではありません）。", 50, H - 80);
+  c.fillText("「右・左」はご本人から見た向きです。", 50, H - 50);
+  c.textAlign = "right"; c.fillStyle = "#2b2b2b"; c.font = "bold 24px -apple-system,'Hiragino Sans',sans-serif"; c.fillText(CLINIC, W - 50, H - 50); c.textAlign = "left";
+  const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.92));
+  const file = new File([blob], `経過_${cur.patient.name}_${B.date}.jpg`, { type: "image/jpeg" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch {}
+  } else {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+  }
+};
+
+// ---------- カメラ ----------
+let stream, facing = "environment";
+async function startCam() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 2560 } }, audio: false });
+  $("video").srcObject = stream;
+  await $("video").play().catch(() => {});
+}
+$("shootBtn").onclick = async () => {
+  const last = cur.photos.at(-1);
+  if (last) { const im = await loadImg(last); $("ghost").src = im.src; $("ghost").classList.remove("hidden"); }
+  else $("ghost").classList.add("hidden");
+  $("ghost").style.opacity = $("ghostR").value / 100;
+  $("cam").classList.remove("hidden");
+  try { await startCam(); } catch (e) { alert("カメラを使えませんでした。設定でカメラを許可してください。"); closeCam(); }
+};
+function closeCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; $("cam").classList.add("hidden"); }
+$("camClose").onclick = closeCam;
+$("flipBtn").onclick = () => { facing = facing === "environment" ? "user" : "environment"; startCam(); };
+$("ghostR").oninput = () => ($("ghost").style.opacity = $("ghostR").value / 100);
+$("shutter").onclick = async () => {
+  const v = $("video");
+  if (!v.videoWidth) return;
+  const vw = v.videoWidth, vh = v.videoHeight;
+  const snap = document.createElement("canvas"); snap.width = vw; snap.height = vh;
+  snap.getContext("2d").drawImage(v, 0, 0);
+  closeCam();
+  busy("体の目印をしらべています…（初回はAIの読み込みで少し時間がかかります）");
+  try { await toPhoto(snap, vw, vh, cur.mode, cur.patient.id); await touchPatient(); await loadMode(cur.mode); }
+  catch (e) { alert("保存できませんでした：" + e.message); }
+  busy("");
+};
+async function touchPatient() { cur.patient.updated = Date.now(); await put("patients", cur.patient); }
+
+// 水平器（iPhoneの傾き）
+$("levelBtn").onclick = async () => {
+  try { if (typeof DeviceMotionEvent?.requestPermission === "function" && (await DeviceMotionEvent.requestPermission()) !== "granted") throw 0; }
+  catch { $("level").textContent = "傾きセンサーを使えませんでした"; return; }
+  let sx = 0, sy = 0, sz = 0;
+  addEventListener("devicemotion", (e) => {
+    const g = e.accelerationIncludingGravity; if (!g || g.x == null) return;
+    sx = sx * 0.8 + g.x * 0.2; sy = sy * 0.8 + g.y * 0.2; sz = sz * 0.8 + g.z * 0.2;
+    let roll = deg(Math.atan2(sx, -sy)); if (Math.abs(roll) > 90) roll = roll > 0 ? roll - 180 : roll + 180;
+    const pitch = deg(Math.atan2(sz, Math.hypot(sx, sy)));
+    const ok = Math.abs(roll) < 1 && Math.abs(pitch) < 4;
+    $("level").textContent = `${ok ? "✓ まっすぐ　" : ""}左右 ${Math.abs(roll).toFixed(1)}°／前後 ${Math.abs(pitch).toFixed(0)}°`;
+    $("level").classList.toggle("ok", ok);
+  });
+};
+
+// 写真から追加（カメラロール）
+$("pickBtn").onclick = () => $("pickFile").click();
+$("pickFile").onchange = async () => {
+  const files = [...$("pickFile").files]; $("pickFile").value = "";
+  if (!files.length) return;
+  const d = prompt("撮影した日（例：2026-12-01）", today());
+  if (d === null) return;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : today();
+  for (const [i, f] of files.entries()) {
+    busy(`体の目印をしらべています…（${i + 1}/${files.length}）`);
+    try {
+      const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(f); });
+      await toPhoto(img, img.naturalWidth, img.naturalHeight, cur.mode, cur.patient.id, date);
+    } catch (e) { alert(`${f.name} を読み込めませんでした`); }
+  }
+  busy(""); await touchPatient(); await loadMode(cur.mode);
+};
+
+// ---------- バックアップ ----------
+const b64 = (blob) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(blob); });
+$("exportBtn").onclick = async () => {
+  busy("書き出しています…");
+  const patients = await all("patients");
+  const photos = await Promise.all((await all("photos")).map(async (p) => ({ ...p, blob: await b64(p.blob) })));
+  const blob = new Blob([JSON.stringify({ app: "keika-shashin", v: 1, at: Date.now(), patients, photos })], { type: "application/json" });
+  busy("");
+  const file = new File([blob], `経過写真バックアップ_${today()}.json`, { type: "application/json" });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch {} }
+  else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); }
+};
+$("importBtn").onclick = () => $("importFile").click();
+$("importFile").onchange = async () => {
+  const f = $("importFile").files[0]; $("importFile").value = "";
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    if (data.app !== "keika-shashin") throw new Error("このツールのバックアップではありません");
+    if (!confirm(`患者さん${data.patients.length}人・写真${data.photos.length}枚を読み込みます。同じデータは上書きされます。`)) return;
+    busy("読み込んでいます…");
+    for (const p of data.patients) await put("patients", p);
+    for (const p of data.photos) await put("photos", { ...p, blob: await (await fetch(p.blob)).blob() });
+    busy(""); alert("読み込みました"); show("home");
+  } catch (e) { busy(""); alert("読み込めませんでした：" + e.message); }
+};
+
+show("home");

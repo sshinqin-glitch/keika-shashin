@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="経過写真">
+<meta name="theme-color" content="#f6c945">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>経過写真</title>
+<style>
+:root{--y:#f6c945;--cream:#fff8e1;--ink:#2b2b2b;--sub:#777;--ok:#2e8b57;--ng:#c0392b;--line:#e8e0c8}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:-apple-system,"Hiragino Sans",sans-serif;background:var(--cream);color:var(--ink);font-size:16px}
+header{position:sticky;top:0;z-index:5;background:var(--y);padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:18px;margin:0;flex:1}
+header button{background:none;border:0;font-size:16px;padding:6px}
+main{padding:14px;padding-bottom:calc(env(safe-area-inset-bottom) + 40px);max-width:720px;margin:0 auto}
+.hidden{display:none!important}
+.btn{display:block;width:100%;padding:14px;border-radius:12px;border:0;background:var(--ink);color:#fff;font-size:16px;font-weight:600;margin:8px 0}
+.btn.sub{background:#fff;color:var(--ink);border:1px solid var(--line)}
+.btn.y{background:var(--y);color:var(--ink)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.card{background:#fff;border-radius:14px;padding:12px;margin:10px 0;border:1px solid var(--line)}
+.plist .card{display:flex;align-items:center;gap:10px;cursor:pointer}
+.plist .card b{flex:1}
+.plist small,.note{color:var(--sub);font-size:13px}
+.tabs{display:flex;gap:6px;margin:6px 0 10px}
+.tabs button{flex:1;padding:10px 4px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px}
+.tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.strip figure{margin:0;flex:0 0 74px;text-align:center;font-size:11px;position:relative}
+.strip img{width:74px;height:98px;object-fit:cover;border-radius:8px;border:3px solid transparent;display:block}
+.strip figure.a img{border-color:#4a7bd0}.strip figure.b img{border-color:#e08a1e}
+.strip .tag{position:absolute;top:3px;left:3px;background:#000a;color:#fff;font-size:10px;border-radius:4px;padding:1px 4px}
+.strip .del{position:absolute;top:2px;right:2px;background:#fff;border-radius:50%;width:20px;height:20px;border:0;font-size:12px;line-height:20px;padding:0}
+select,input[type=text],input[type=date],textarea{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);font-size:16px;background:#fff}
+label.l{font-size:13px;color:var(--sub);display:block;margin:6px 0 2px}
+.cmpwrap{position:relative;width:100%;aspect-ratio:3/4;background:#ddd;border-radius:12px;overflow:hidden;touch-action:none}
+.cmpwrap canvas{position:absolute;inset:0;width:100%;height:100%}
+.sbs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.sbs canvas{width:100%;aspect-ratio:3/4;border-radius:10px;background:#ddd;display:block}
+.sbs .cap{text-align:center;font-size:12px;color:var(--sub)}
+.handle{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 4px #000a;pointer-events:none}
+.handle:after{content:"◀▶";position:absolute;top:50%;left:-19px;width:40px;height:28px;margin-top:-14px;background:#fff;border-radius:14px;font-size:11px;line-height:28px;text-align:center;color:#555}
+table.m{width:100%;border-collapse:collapse;font-size:14px}
+table.m th,table.m td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right}
+table.m th:first-child,table.m td:first-child{text-align:left}
+.good{color:var(--ok);font-weight:700}.bad{color:var(--ng)}.neu{color:var(--sub)}
+.chart svg{width:100%;height:auto}
+#cam{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column}
+#cam .view{position:relative;width:100%;max-height:calc(100vh - 170px);aspect-ratio:3/4;margin:auto 0;overflow:hidden}
+#cam video,#cam .ghost{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#cam .ghost{pointer-events:none}
+#cam .grid{position:absolute;inset:0;pointer-events:none;background:
+ linear-gradient(to right,transparent calc(50% - .5px),#fff8 calc(50% - .5px),#fff8 calc(50% + .5px),transparent calc(50% + .5px)),
+ linear-gradient(to bottom,transparent calc(33.3% - .5px),#fff5 calc(33.3% - .5px),#fff5 calc(33.3% + .5px),transparent calc(33.3% + .5px)),
+ linear-gradient(to bottom,transparent calc(66.6% - .5px),#fff5 calc(66.6% - .5px),#fff5 calc(66.6% + .5px),transparent calc(66.6% + .5px))}
+#cam .level{position:absolute;top:calc(env(safe-area-inset-top) + 8px);left:50%;transform:translateX(-50%);background:#000a;color:#fff;padding:6px 12px;border-radius:20px;font-size:14px;white-space:nowrap}
+#cam .level.ok{background:#2e8b57dd}
+#cam .bar{padding:10px 16px calc(env(safe-area-inset-bottom) + 14px);color:#fff}
+#cam .bar .row{align-items:center}
+#cam .shutter{flex:0 0 74px;height:74px;border-radius:50%;border:5px solid #fff;background:#fff3}
+#cam .bar button.t{background:none;border:0;color:#fff;font-size:15px}
+#cam input[type=range]{width:100%}
+.busy{position:fixed;inset:0;background:#0006;z-index:30;display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px}
+.busy div{background:#000c;padding:16px 22px;border-radius:12px}
+</style>
+</head>
+<body>
+<header><button id="back" class="hidden">‹ 戻る</button><h1 id="title">経過写真</h1><button id="menuBtn">…</button></header>
+
+<main>
+<!-- ホーム -->
+<section id="home">
+  <button class="btn y" id="newPatient">＋ 新しい患者さん</button>
+  <input type="text" id="search" placeholder="名前・番号でさがす">
+  <div class="plist" id="plist"></div>
+  <p class="note">写真と数字はこのiPhoneの中だけに保存されます。どこにも送られません。<br>ときどき「バックアップ」で保存しておくと安心です。</p>
+</section>
+
+<!-- メニュー -->
+<section id="menu" class="hidden">
+  <div class="card">
+    <b>バックアップ</b>
+    <p class="note">写真をふくむ全部のデータを1つのファイルにします。iCloud Driveなどに保存してください。</p>
+    <button class="btn" id="exportBtn">バックアップを書き出す</button>
+    <button class="btn sub" id="importBtn">バックアップから戻す</button>
+    <input type="file" id="importFile" accept=".json,application/json" class="hidden">
+  </div>
+  <div class="card">
+    <b>きれいに撮るコツ</b>
+    <p class="note">・床に立ち位置の目印（テープ）をはる<br>・iPhoneは三脚か壁の目印で同じ高さ・同じ距離に<br>・前回の写真のうす影にぴったり重ねる<br>・画面上の「傾き」が緑になってから撮る<br>・姿勢は体の線がわかる服、髪はまとめる</p>
+  </div>
+  <div class="card">
+    <b>数字について</b>
+    <p class="note">写真から体の目印の位置を見つけて測った「目安」です。診断ではありません。撮り方（距離・高さ・服・立ち方）で数字はかわります。同じ条件で撮った写真どうしで比べてください。</p>
+  </div>
+</section>
+
+<!-- 患者さん -->
+<section id="patient" class="hidden">
+  <div class="tabs" id="modeTabs">
+    <button data-m="face" class="on">顔（正面）</button>
+    <button data-m="front">姿勢（正面）</button>
+    <button data-m="side">姿勢（横）</button>
+  </div>
+  <div class="row">
+    <button class="btn y" id="shootBtn">📷 撮影する</button>
+    <button class="btn sub" id="pickBtn">写真から追加</button>
+  </div>
+  <input type="file" id="pickFile" accept="image/*" multiple class="hidden">
+  <div class="strip" id="strip"></div>
+  <p class="note" id="stripNote"></p>
+
+  <div id="cmpArea" class="hidden">
+    <div class="row">
+      <div><label class="l">前</label><select id="selA"></select></div>
+      <div><label class="l">後</label><select id="selB"></select></div>
+    </div>
+    <div class="tabs" id="viewTabs">
+      <button data-v="sbs" class="on">ならべる</button>
+      <button data-v="slide">スライド</button>
+      <button data-v="over">重ねる</button>
+    </div>
+    <div id="vSbs" class="sbs"><div><canvas id="cvA"></canvas><div class="cap" id="capA"></div></div><div><canvas id="cvB"></canvas><div class="cap" id="capB"></div></div></div>
+    <div id="vSlide" class="cmpwrap hidden"><canvas id="cvS1"></canvas><canvas id="cvS2"></canvas><div class="handle" id="handle"></div></div>
+    <div id="vOver" class="hidden"><div class="cmpwrap"><canvas id="cvO"></canvas></div><input type="range" id="overR" min="0" max="100" value="50" style="width:100%"></div>
+    <label style="display:flex;gap:6px;align-items:center;margin:8px 0;font-size:14px"><input type="checkbox" id="showLines" checked> 目印の線を出す</label>
+
+    <div class="card"><b>数字の変化</b><table class="m" id="mTable"></table><p class="note" id="mNote"></p></div>
+    <div class="card chart"><b>回ごとの変化</b><div id="chart"></div></div>
+    <button class="btn y" id="sheetBtn">結果シートを作る（患者さんにお渡し用）</button>
+  </div>
+
+  <div class="card">
+    <label class="l">名前・番号</label><input type="text" id="pName">
+    <label class="l">メモ</label><textarea id="pMemo" rows="2"></textarea>
+    <button class="btn sub" id="delPatient" style="color:var(--ng)">この患者さんを削除</button>
+  </div>
+</section>
+</main>
+
+<!-- カメラ -->
+<div id="cam" class="hidden">
+  <div class="view"><video id="video" playsinline muted autoplay></video><img class="ghost" id="ghost" alt=""><div class="grid"></div><div class="level" id="level">傾きを見るには「水平器」をタップ</div></div>
+  <div class="bar">
+    <div class="row" style="font-size:13px;gap:10px;align-items:center"><span style="flex:0 0 auto">前回のうす影</span><input type="range" id="ghostR" min="0" max="80" value="40"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="t" id="camClose">やめる</button>
+      <button class="t" id="levelBtn">水平器</button>
+      <button class="shutter" id="shutter" aria-label="撮影"></button>
+      <button class="t" id="flipBtn">カメラ切替</button>
+    </div>
+  </div>
+</div>
+<div class="busy hidden" id="busy"><div id="busyMsg">しらべています…</div></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
