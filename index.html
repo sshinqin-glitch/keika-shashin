@@ -31,10 +31,11 @@ main{padding:14px;padding-bottom:calc(env(safe-area-inset-bottom) + 40px);max-wi
 .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
 .strip figure{margin:0;flex:0 0 74px;text-align:center;font-size:11px;position:relative}
-.strip img{width:74px;height:98px;object-fit:cover;border-radius:8px;border:3px solid transparent;display:block}
-.strip figure.a img{border-color:#4a7bd0}.strip figure.b img{border-color:#e08a1e}
+.strip canvas{width:74px;height:98px;border-radius:8px;border:3px solid transparent;display:block;background:#e9e5da}
+.strip figure.a canvas{border-color:#4a7bd0}.strip figure.b canvas{border-color:#e08a1e}
+.strip .st{display:inline-block;border-radius:4px;padding:0 4px;margin-top:2px;font-weight:700}
+.st.pre{background:#dbe8fb;color:#2c5aa0}.st.post{background:#fde3c4;color:#a85a00}
 .strip .tag{position:absolute;top:3px;left:3px;background:#000a;color:#fff;font-size:10px;border-radius:4px;padding:1px 4px}
-.strip .del{position:absolute;top:2px;right:2px;background:#fff;border-radius:50%;width:20px;height:20px;border:0;font-size:12px;line-height:20px;padding:0}
 select,input[type=text],input[type=date],textarea{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);font-size:16px;background:#fff}
 label.l{font-size:13px;color:var(--sub);display:block;margin:6px 0 2px}
 .cmpwrap{position:relative;width:100%;aspect-ratio:3/4;background:#ddd;border-radius:12px;overflow:hidden;touch-action:none}
@@ -64,6 +65,14 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 #cam .shutter{flex:0 0 74px;height:74px;border-radius:50%;border:5px solid #fff;background:#fff3}
 #cam .bar button.t{background:none;border:0;color:#fff;font-size:15px}
 #cam input[type=range]{width:100%}
+.dlgbg{position:fixed;inset:0;background:#0007;z-index:25;display:flex;align-items:flex-end;justify-content:center}
+.dlg{background:var(--cream);width:100%;max-width:520px;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
+.dlg h2{font-size:17px;margin:0 0 8px}
+.dlg canvas{display:block;width:50%;margin:0 auto 6px;aspect-ratio:3/4;border-radius:10px;background:#e9e5da}
+.tabs button.on.pre{background:#2c5aa0;border-color:#2c5aa0}.tabs button.on.post{background:#c26a00;border-color:#c26a00}
+#cam .stage{display:flex;gap:6px;margin-bottom:8px}
+#cam .stage button{flex:1;padding:8px;border-radius:10px;border:1px solid #fff6;background:none;color:#fff;font-size:15px}
+#cam .stage button.on.pre{background:#2c5aa0;border-color:#2c5aa0}#cam .stage button.on.post{background:#c26a00;border-color:#c26a00}
 .busy{position:fixed;inset:0;background:#0006;z-index:30;display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px}
 .busy div{background:#000c;padding:16px 22px;border-radius:12px}
 </style>
@@ -91,7 +100,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
   </div>
   <div class="card">
     <b>きれいに撮るコツ</b>
-    <p class="note">・床に立ち位置の目印（テープ）をはる<br>・iPhoneは三脚か壁の目印で同じ高さ・同じ距離に<br>・前回の写真のうす影にぴったり重ねる<br>・画面上の「傾き」が緑になってから撮る<br>・姿勢は体の線がわかる服、髪はまとめる</p>
+    <p class="note">・床に立ち位置の目印（テープ）をはる<br>・iPhoneは三脚か壁の目印で同じ高さ・同じ距離に<br>・前回の写真のうす影にぴったり重ねる<br>・撮る前に「施術前／施術後」をえらぶ<br>・画面上の「傾き」が緑になってから撮る<br>・姿勢は体の線がわかる服、髪はまとめる</p>
   </div>
   <div class="card">
     <b>数字について</b>
@@ -116,8 +125,8 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 
   <div id="cmpArea" class="hidden">
     <div class="row">
-      <div><label class="l">前</label><select id="selA"></select></div>
-      <div><label class="l">後</label><select id="selB"></select></div>
+      <div><label class="l">比べる写真（左）</label><select id="selA"></select></div>
+      <div><label class="l">比べる写真（右）</label><select id="selB"></select></div>
     </div>
     <div class="tabs" id="viewTabs">
       <button data-v="sbs" class="on">ならべる</button>
@@ -146,6 +155,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 <div id="cam" class="hidden">
   <div class="view"><video id="video" playsinline muted autoplay></video><img class="ghost" id="ghost" alt=""><div class="grid"></div><div class="level" id="level">傾きを見るには「水平器」をタップ</div></div>
   <div class="bar">
+    <div class="stage" id="camStage"><button data-s="pre">施術前</button><button data-s="post">施術後</button></div>
     <div class="row" style="font-size:13px;gap:10px;align-items:center"><span style="flex:0 0 auto">前回のうす影</span><input type="range" id="ghostR" min="0" max="80" value="40"></div>
     <div class="row" style="margin-top:10px">
       <button class="t" id="camClose">やめる</button>
@@ -155,6 +165,20 @@ table.m th:first-child,table.m td:first-child{text-align:left}
     </div>
   </div>
 </div>
+<div class="dlgbg hidden" id="dlg"><div class="dlg">
+  <h2 id="dlgTitle">写真の情報</h2>
+  <canvas id="dlgCv"></canvas>
+  <p class="note" id="dlgNote" style="text-align:center;margin:0 0 6px"></p>
+  <label class="l">撮影日</label><input type="date" id="dlgDate">
+  <label class="l">施術の前・後</label>
+  <div class="tabs" id="dlgStage"><button data-s="pre" class="pre">施術前</button><button data-s="post" class="post">施術後</button><button data-s="">指定なし</button></div>
+  <div id="dlgEdit">
+    <div class="row"><button class="btn sub" id="dlgL">左で比べる</button><button class="btn sub" id="dlgR">右で比べる</button></div>
+    <button class="btn sub" id="dlgSave">そろえた写真をiPhoneに保存</button>
+    <button class="btn sub" id="dlgDel" style="color:var(--ng)">この写真を削除</button>
+  </div>
+  <div class="row"><button class="btn sub" id="dlgCancel">やめる</button><button class="btn y" id="dlgOk">決定</button></div>
+</div></div>
 <div class="busy hidden" id="busy"><div id="busyMsg">しらべています…</div></div>
 
 <script type="module" src="app.js"></script>
