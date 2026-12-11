@@ -183,9 +183,15 @@ function anchorOf(ph) {
 }
 function placement(ph, W, H) {
   const an = anchorOf(ph);
-  if (!an || !an.L) { const k = Math.max(W / ph.w, H / ph.h); return { k, dx: (W - ph.w * k) / 2, dy: (H - ph.h * k) / 2 }; }
+  if (!an || !an.L) { const k = Math.max(W / ph.w, H / ph.h); return withAdj(ph, W, H, { k, dx: (W - ph.w * k) / 2, dy: (H - ph.h * k) / 2 }); }
   const k = (an.t * H) / an.L;
-  return { k, dx: W * an.fx - an.a.x * k, dy: H * an.fy - an.a.y * k };
+  return withAdj(ph, W, H, { k, dx: W * an.fx - an.a.x * k, dy: H * an.fy - an.a.y * k });
+}
+// 手で直した大きさ（s倍・画面の中心から）と位置（x,y＝画面のはばに対する割合）
+function withAdj(ph, W, H, pl) {
+  const a = ph.adj;
+  if (!a) return pl;
+  return { k: pl.k * a.s, dx: W / 2 + (pl.dx - W / 2) * a.s + a.x * W, dy: H / 2 + (pl.dy - H / 2) * a.s + a.y * H };
 }
 const imgCache = new Map();
 function loadImg(ph) {
@@ -405,19 +411,49 @@ function askInfo({ ph, date, stage, title, video, motion, cancelText }) {
     $("dlgEdit").classList.toggle("hidden", !ph);
     $("dlgCv").classList.toggle("hidden", !ph || video);
     $("dlgSave").classList.toggle("hidden", !!video);
+    $("dlgAdj").classList.toggle("hidden", !ph || !!video);
+    let adj = ph?.adj ? { ...ph.adj } : { s: 1, x: 0, y: 0 };
+    const refId = ph && (ph.id === cur.a ? cur.b : cur.a), ref = cur.photos.find((p) => p.id === refId);
+    $("adjRef").parentElement.classList.toggle("hidden", !ref);
+    if (ref) $("adjRefTxt").textContent = `${label(ref)} をうすく重ねる（大きさ合わせの目安）`;
+    let drawing = false, again = false;
+    const preview = async () => { // 調整を見ながら描き直す
+      if (drawing) { again = true; return; }
+      drawing = true;
+      const cv = $("dlgCv");
+      await drawAligned(cv, { ...ph, adj }, false, 600, 800);
+      if (ref && $("adjRef").checked) {
+        const t = document.createElement("canvas"); await drawAligned(t, ref, false, 600, 800);
+        const c = cv.getContext("2d"); c.globalAlpha = 0.4; c.drawImage(t, 0, 0); c.globalAlpha = 1;
+      }
+      drawing = false;
+      if (again) { again = false; preview(); }
+    };
+    const showS = () => { $("adjS").value = Math.round((Math.log(adj.s) / Math.log(4)) * 100); $("adjTxt").textContent = Math.round(adj.s * 100) + "%"; };
+    $("adjS").oninput = () => { adj.s = Math.pow(4, $("adjS").value / 100); $("adjTxt").textContent = Math.round(adj.s * 100) + "%"; preview(); };
+    $("adjRef").onchange = preview;
+    $("adjReset").onclick = () => { adj = { s: 1, x: 0, y: 0 }; showS(); preview(); };
+    $("dlgCv").onpointerdown = (e) => {
+      const r = $("dlgCv").getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, ax = adj.x, ay = adj.y;
+      const mv = (ev) => { adj.x = ax + (ev.clientX - x0) / r.width; adj.y = ay + (ev.clientY - y0) / r.height; preview(); };
+      const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up); };
+      addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+    };
+    showS();
     $("dlgNote").textContent = video ? (ph ? `開始：${start.toFixed(1)}秒の場面` : "") : ph ? (ph.lm ? "大きさと位置をそろえた状態" : "体が見つからないため、そろえていません") : "";
-    if (ph && !video) drawAligned($("dlgCv"), ph, false, 600, 800);
+    if (ph && !video) preview();
     $("dlg").classList.remove("hidden");
     const fin = (action) => () => {
       $("dlg").classList.add("hidden");
       dv.pause(); dv.removeAttribute("src"); dv.load();
       const d = $("dlgDate").value;
-      done({ action, date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date, stage: st, motion: $("dlgMotion").value.trim(), start });
+      done({ action, date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date, stage: st, motion: $("dlgMotion").value.trim(), start,
+        adj: adj.s === 1 && !adj.x && !adj.y ? null : adj });
     };
     $("dlgOk").onclick = fin("ok"); $("dlgCancel").onclick = fin("cancel");
     $("dlgL").onclick = fin("left"); $("dlgR").onclick = fin("right");
     $("dlgDel").onclick = fin("delete");
-    $("dlgSave").onclick = () => saveAligned(ph);
+    $("dlgSave").onclick = () => saveAligned({ ...ph, adj });
   });
 }
 async function editPhoto(ph) {
@@ -432,6 +468,7 @@ async function editPhoto(ph) {
     const { metrics, ...rest } = ph;
     const upd = { ...rest, date: r.date, stage: r.stage };
     if (video) { upd.motion = r.motion; upd.start = r.start; }
+    else if (r.action !== "cancel") { if (r.adj) upd.adj = r.adj; else delete upd.adj; }
     await put("photos", upd);
   }
   if (r.action === "left") cur.a = ph.id;
@@ -499,8 +536,8 @@ $("vSlide").addEventListener("pointerdown", (e) => {
   const r = $("vSlide").getBoundingClientRect();
   const mv = (ev) => setSlide((ev.clientX - r.left) / r.width);
   mv(e);
-  const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); };
-  addEventListener("pointermove", mv); addEventListener("pointerup", up);
+  const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up); };
+  addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
 });
 
 function renderMetrics(A, B) {

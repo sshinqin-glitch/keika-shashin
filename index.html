@@ -76,6 +76,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 .vbox{aspect-ratio:3/4;background:#000;border-radius:10px;overflow:hidden}
 .vbox video{width:100%;height:100%;object-fit:contain;display:block}
 .strip .mv{font-size:10px;color:var(--sub);max-width:74px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#dlgCv{touch-action:none;cursor:grab}
 #dlgVid{display:block;width:62%;margin:0 auto 6px;aspect-ratio:3/4;background:#000;border-radius:10px;object-fit:contain}
 #cam .shutter.recording{background:#e33;box-shadow:inset 0 0 0 10px #000}
 #cam .rec{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:#c00d;color:#fff;padding:4px 12px;border-radius:14px;font-size:14px;white-space:nowrap}
@@ -186,6 +187,13 @@ table.m th:first-child,table.m td:first-child{text-align:left}
   <div id="dlgVidWrap"><video id="dlgVid" playsinline muted controls preload="auto"></video>
     <button class="btn sub" id="dlgStart">今の場面を開始にする</button></div>
   <p class="note" id="dlgNote" style="text-align:center;margin:0 0 6px"></p>
+  <div id="dlgAdj" class="card" style="margin:4px 0 8px">
+    <b style="font-size:14px">大きさ・位置の調整</b>
+    <div class="row" style="align-items:center;gap:8px;margin-top:6px"><span style="flex:0 0 auto;font-size:13px">小</span><input type="range" id="adjS" min="-100" max="100" value="0"><span style="flex:0 0 auto;font-size:13px">大</span><span id="adjTxt" style="flex:0 0 52px;text-align:right;font-size:13px">100%</span></div>
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin:6px 0"><input type="checkbox" id="adjRef" checked> <span id="adjRefTxt">比べる写真をうすく重ねる（大きさ合わせの目安）</span></label>
+    <p class="note" style="margin:2px 0">写真を指でなぞると位置を動かせます。</p>
+    <button class="btn sub" id="adjReset" style="padding:9px;margin:4px 0 0">自動の大きさに戻す</button>
+  </div>
   <label class="l">撮影日</label><input type="date" id="dlgDate">
   <div id="dlgMotionWrap"><label class="l">動きの名前</label><input type="text" id="dlgMotion" list="motions" placeholder="例：腕を上げる（前から）"></div>
   <datalist id="motions"><option value="腕を上げる（前から）"><option value="腕を上げる（横から）"><option value="前にかがむ"><option value="後ろにそる"><option value="首を横に倒す"><option value="首を回す"><option value="体を横に倒す"><option value="体をひねる"><option value="歩く"></datalist>
