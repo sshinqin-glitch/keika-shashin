@@ -100,10 +100,13 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 <section id="menu" class="hidden">
   <div class="card">
     <b>バックアップ</b>
-    <p class="note">写真をふくむ全部のデータを1つのファイルにします。iCloud Driveなどに保存してください。</p>
-    <button class="btn" id="exportBtn">バックアップを書き出す</button>
+    <p class="note">ふだんは「前回から増えた分」を書き出します。出てきた画面で「AirDrop」→院長のMacをえらぶと、iCloudを使わずにMacへ送れます。</p>
+    <p class="note" id="bkInfo"></p>
+    <button class="btn" id="exportBtn">前回から増えた分を書き出す</button>
+    <button class="btn sub" id="exportAllBtn">全部を書き出す（ときどき）</button>
+    <p class="note">戻すときは、Macにためたファイル（「全部」と「追加分」）をまとめてえらんでください。古い順に読み込みます。</p>
     <button class="btn sub" id="importBtn">バックアップから戻す</button>
-    <input type="file" id="importFile" accept=".json,application/json" class="hidden">
+    <input type="file" id="importFile" accept=".json,application/json" multiple class="hidden">
   </div>
   <div class="card">
     <b>きれいに撮るコツ</b>

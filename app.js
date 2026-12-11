@@ -36,6 +36,15 @@ const put = (s, v) => tx(s, "readwrite", (o) => o.put(v));
 const del = (s, k) => tx(s, "readwrite", (o) => o.delete(k));
 const all = (s) => tx(s, "readonly", (o) => o.getAll());
 const photosOf = (pid) => tx("photos", "readonly", (o) => o.index("patient").getAll(pid));
+// 変えた時刻（mod）と消した記録（tomb）を残し、「前回から増えた分」のバックアップに使う
+async function save(store, v) { v.mod = Date.now(); await put(store, v); }
+async function remove(store, id) {
+  await del(store, id);
+  const t = JSON.parse(localStorage.getItem("tomb") || "[]");
+  t.push({ s: store, id, at: Date.now() });
+  localStorage.setItem("tomb", JSON.stringify(t));
+}
+const modOf = (v) => v.mod || v.updated || v.created || 0;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 if (navigator.storage?.persist) navigator.storage.persist();
 
@@ -258,7 +267,7 @@ async function toPhoto(source, sw, sh, mode, pid, date, stage) {
   try { lm = await findLandmarks(cv, mode); } catch (e) { console.error(e); }
   const ph = { id: uid(), patientId: pid, mode, date: date || today(), stage: stage || "", created: Date.now(), w: W, h: H, blob, lm };
   ph.metrics = computeMetrics(ph);
-  await put("photos", ph);
+  await save("photos", ph);
   return ph;
 }
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -282,7 +291,7 @@ function show(id) {
   $("menuBtn").classList.toggle("hidden", id !== "home");
   $("renameBtn").classList.toggle("hidden", id !== "patient");
   if (id === "home") { $("title").textContent = "経過写真"; renderHome(); }
-  if (id === "menu") $("title").textContent = "設定・バックアップ";
+  if (id === "menu") { $("title").textContent = "設定・バックアップ"; renderBackupInfo(); }
   window.scrollTo(0, 0);
 }
 $("back").onclick = () => show("home");
@@ -307,7 +316,7 @@ $("newPatient").onclick = async () => {
   const name = prompt("患者さんの名前か番号（例：No.12 山田さん）");
   if (!name?.trim()) return;
   const p = { id: uid(), name: name.trim(), memo: "", created: Date.now(), updated: Date.now() };
-  await put("patients", p);
+  await save("patients", p);
   openPatient(p);
 };
 
@@ -324,18 +333,18 @@ async function rename(name) {
   if (!name || name === cur.patient.name) return;
   cur.patient.name = name; cur.patient.updated = Date.now();
   $("title").textContent = name; $("pName").value = name;
-  await put("patients", cur.patient);
+  await save("patients", cur.patient);
 }
 $("renameBtn").onclick = $("title").onclick = () => {
   if ($("patient").classList.contains("hidden")) return;
   rename(prompt("新しい名前・番号", cur.patient.name));
 };
 $("pName").onchange = () => { rename($("pName").value); $("pName").value = cur.patient.name; };
-$("pMemo").onchange = async () => { cur.patient.memo = $("pMemo").value; await put("patients", cur.patient); };
+$("pMemo").onchange = async () => { cur.patient.memo = $("pMemo").value; await save("patients", cur.patient); };
 $("delPatient").onclick = async () => {
   if (!confirm(`「${cur.patient.name}」さんの写真と記録をすべて削除します。元に戻せません。よろしいですか？`)) return;
-  for (const ph of await photosOf(cur.patient.id)) await del("photos", ph.id);
-  await del("patients", cur.patient.id);
+  for (const ph of await photosOf(cur.patient.id)) await remove("photos", ph.id);
+  await remove("patients", cur.patient.id);
   show("home");
 };
 $("modeTabs").onclick = (e) => { const m = e.target.dataset.m; if (m) loadMode(m); };
@@ -462,14 +471,14 @@ async function editPhoto(ph) {
   if (r.action === "cancel") return;
   if (r.action === "delete") {
     if (!confirm(`この${video ? "動画" : "写真"}を削除しますか？（元に戻せません）`)) return;
-    await del("photos", ph.id); return loadMode(cur.mode, true);
+    await remove("photos", ph.id); return loadMode(cur.mode, true);
   }
   {
     const { metrics, ...rest } = ph;
     const upd = { ...rest, date: r.date, stage: r.stage };
     if (video) { upd.motion = r.motion; upd.start = r.start; }
     else if (r.action !== "cancel") { if (r.adj) upd.adj = r.adj; else delete upd.adj; }
-    await put("photos", upd);
+    await save("photos", upd);
   }
   if (r.action === "left") cur.a = ph.id;
   if (r.action === "right") cur.b = ph.id;
@@ -618,7 +627,7 @@ async function saveVideo(blob, { date, stage, motion }, durHint) {
   try { info = await probeVideo(blob); } catch (e) { console.error(e); }
   const ph = { id: uid(), patientId: cur.patient.id, mode: "video", date, stage: stage || "", motion: motion || "", start: 0,
     created: Date.now(), w: info.w, h: info.h, blob, poster: info.poster, duration: info.duration ?? durHint ?? null, lm: null };
-  await put("photos", ph);
+  await save("photos", ph);
 }
 
 // 左右を同時に再生（時計を1つにして、ずれたら合わせ直す）
@@ -796,7 +805,7 @@ $("shutter").onclick = async () => {
   catch (e) { alert("保存できませんでした：" + e.message); }
   busy("");
 };
-async function touchPatient() { cur.patient.updated = Date.now(); await put("patients", cur.patient); }
+async function touchPatient() { cur.patient.updated = Date.now(); await save("patients", cur.patient); }
 
 // 水平器（iPhoneの傾き）
 $("levelBtn").onclick = async () => {
@@ -845,27 +854,69 @@ $("pickFile").onchange = async () => {
 
 // ---------- バックアップ ----------
 const b64 = (blob) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(blob); });
-$("exportBtn").onclick = async () => {
+const lastBackup = () => +localStorage.getItem("lastBackup") || 0;
+async function changedSince(t) {
+  const patients = (await all("patients")).filter((v) => !t || modOf(v) > t);
+  const photos = (await all("photos")).filter((v) => !t || modOf(v) > t);
+  const deleted = JSON.parse(localStorage.getItem("tomb") || "[]").filter((d) => d.at > t);
+  return { patients, photos, deleted };
+}
+async function renderBackupInfo() {
+  const t = lastBackup();
+  if (!t) { $("bkInfo").textContent = "まだバックアップしていません。はじめは全部が書き出されます。"; return; }
+  const c = await changedSince(t);
+  const n = c.photos.length, d = c.deleted.length, pn = c.patients.length;
+  $("bkInfo").textContent = `前回のバックアップ：${new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}　`
+    + (n || d || pn ? `その後に増えた・変えた写真と動画 ${n}件${pn ? `、患者さん ${pn}人` : ""}${d ? `、削除 ${d}件` : ""}` : "その後の変更はありません");
+}
+async function exportBackup(full) {
+  const at = Date.now(), since = full ? 0 : lastBackup();
   busy("書き出しています…");
-  const patients = await all("patients");
-  const photos = await Promise.all((await all("photos")).map(async (p) => ({ ...p, blob: await b64(p.blob), poster: p.poster ? await b64(p.poster) : null })));
-  const blob = new Blob([JSON.stringify({ app: "keika-shashin", v: 1, at: Date.now(), patients, photos })], { type: "application/json" });
-  busy("");
-  const file = new File([blob], `経過写真バックアップ_${today()}.json`, { type: "application/json" });
-  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch {} }
-  else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); }
-};
+  try {
+    const c = await changedSince(since);
+    if (!full && !c.patients.length && !c.photos.length && !c.deleted.length) { busy(""); return alert("前回のバックアップから変わったものはありません。"); }
+    const photos = [];
+    for (const p of c.photos) { const { metrics, ...q } = p; photos.push({ ...q, blob: await b64(p.blob), poster: p.poster ? await b64(p.poster) : null }); }
+    const data = { app: "keika-shashin", v: 2, kind: since ? "diff" : "full", since, at, patients: c.patients, photos, deleted: since ? c.deleted : [] };
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const stamp = new Date(at - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16).replace("T", "_").replace(":", "");
+    const file = new File([blob], `経過写真_${since ? "追加分" : "全部"}_${stamp}.json`, { type: "application/json" });
+    busy("");
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return; throw e; } // やめたときは記録しない
+    } else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); }
+    localStorage.setItem("lastBackup", String(at));
+    localStorage.setItem("tomb", JSON.stringify(JSON.parse(localStorage.getItem("tomb") || "[]").filter((d) => d.at > at)));
+    renderBackupInfo();
+  } catch (e) { busy(""); alert("書き出せませんでした：" + e.message); }
+}
+$("exportBtn").onclick = () => exportBackup(false);
+$("exportAllBtn").onclick = () => exportBackup(true);
 $("importBtn").onclick = () => $("importFile").click();
 $("importFile").onchange = async () => {
-  const f = $("importFile").files[0]; $("importFile").value = "";
-  if (!f) return;
+  const files = [...$("importFile").files]; $("importFile").value = "";
+  if (!files.length) return;
   try {
-    const data = JSON.parse(await f.text());
-    if (data.app !== "keika-shashin") throw new Error("このツールのバックアップではありません");
-    if (!confirm(`患者さん${data.patients.length}人・写真と動画${data.photos.length}件を読み込みます。同じデータは上書きされます。`)) return;
+    const list = [];
+    for (const f of files) {
+      const d = JSON.parse(await f.text());
+      if (d.app !== "keika-shashin") throw new Error(`${f.name} はこのツールのバックアップではありません`);
+      list.push(d);
+    }
+    list.sort((a, b) => (a.at || 0) - (b.at || 0)); // 古いファイルから順に
+    const np = list.reduce((s, d) => s + d.photos.length, 0);
+    if (!confirm(`${list.length}個のファイル（写真と動画 ${np}件）を古い順に読み込みます。今このiPhoneにある、より新しいデータは上書きしません。`)) return;
     busy("読み込んでいます…");
-    for (const p of data.patients) await put("patients", p);
-    for (const p of data.photos) await put("photos", { ...p, blob: await (await fetch(p.blob)).blob(), poster: p.poster ? await (await fetch(p.poster)).blob() : null });
+    const newer = async (store, v) => { const cur = await tx(store, "readonly", (o) => o.get(v.id)); return !cur || modOf(v) >= modOf(cur); };
+    for (const d of list) {
+      for (const p of d.patients) if (await newer("patients", p)) await put("patients", p);
+      for (const p of d.photos) if (await newer("photos", p)) await put("photos", { ...p, blob: await (await fetch(p.blob)).blob(), poster: p.poster ? await (await fetch(p.poster)).blob() : null });
+      for (const x of d.deleted || []) {
+        const cur = await tx(x.s, "readonly", (o) => o.get(x.id));
+        if (cur && modOf(cur) <= x.at) await del(x.s, x.id);
+      }
+    }
+    imgCache.clear(); vidURL.clear();
     busy(""); alert("読み込みました"); show("home");
   } catch (e) { busy(""); alert("読み込めませんでした：" + e.message); }
 };
