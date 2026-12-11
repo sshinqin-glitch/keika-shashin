@@ -14,7 +14,7 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;font-family:-apple-system,"Hiragino Sans",sans-serif;background:var(--cream);color:var(--ink);font-size:16px}
 header{position:sticky;top:0;z-index:5;background:var(--y);padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;gap:10px}
-header h1{font-size:18px;margin:0;flex:1}
+header h1{font-size:18px;margin:0;flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 header button{background:none;border:0;font-size:16px;padding:6px}
 main{padding:14px;padding-bottom:calc(env(safe-area-inset-bottom) + 40px);max-width:720px;margin:0 auto}
 .hidden{display:none!important}
@@ -78,7 +78,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 </style>
 </head>
 <body>
-<header><button id="back" class="hidden">‹ 戻る</button><h1 id="title">経過写真</h1><button id="menuBtn">…</button></header>
+<header><button id="back" class="hidden">‹ 戻る</button><h1 id="title">経過写真</h1><button id="renameBtn" class="hidden" style="background:#fff8;border-radius:8px;font-size:14px;padding:6px 10px">✎ 名前を変える</button><button id="menuBtn">…</button></header>
 
 <main>
 <!-- ホーム -->
@@ -144,7 +144,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
   </div>
 
   <div class="card">
-    <label class="l">名前・番号</label><input type="text" id="pName">
+    <label class="l">名前・番号（ここでも変えられます）</label><input type="text" id="pName">
     <label class="l">メモ</label><textarea id="pMemo" rows="2"></textarea>
     <button class="btn sub" id="delPatient" style="color:var(--ng)">この患者さんを削除</button>
   </div>

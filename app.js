@@ -271,6 +271,7 @@ function show(id) {
   ["home", "menu", "patient"].forEach((s) => $(s).classList.toggle("hidden", s !== id));
   $("back").classList.toggle("hidden", id === "home");
   $("menuBtn").classList.toggle("hidden", id !== "home");
+  $("renameBtn").classList.toggle("hidden", id !== "patient");
   if (id === "home") { $("title").textContent = "経過写真"; renderHome(); }
   if (id === "menu") $("title").textContent = "設定・バックアップ";
   window.scrollTo(0, 0);
@@ -309,7 +310,18 @@ async function openPatient(p) {
   $("title").textContent = p.name;
   await loadMode(cur.mode);
 }
-$("pName").onchange = async () => { cur.patient.name = $("pName").value.trim() || cur.patient.name; $("title").textContent = cur.patient.name; await put("patients", cur.patient); };
+async function rename(name) {
+  name = (name ?? "").trim();
+  if (!name || name === cur.patient.name) return;
+  cur.patient.name = name; cur.patient.updated = Date.now();
+  $("title").textContent = name; $("pName").value = name;
+  await put("patients", cur.patient);
+}
+$("renameBtn").onclick = $("title").onclick = () => {
+  if ($("patient").classList.contains("hidden")) return;
+  rename(prompt("新しい名前・番号", cur.patient.name));
+};
+$("pName").onchange = () => { rename($("pName").value); $("pName").value = cur.patient.name; };
 $("pMemo").onchange = async () => { cur.patient.memo = $("pMemo").value; await put("patients", cur.patient); };
 $("delPatient").onclick = async () => {
   if (!confirm(`「${cur.patient.name}」さんの写真と記録をすべて削除します。元に戻せません。よろしいですか？`)) return;
