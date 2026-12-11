@@ -190,7 +190,8 @@ function placement(ph, W, H) {
 const imgCache = new Map();
 function loadImg(ph) {
   if (imgCache.has(ph.id)) return imgCache.get(ph.id);
-  const pr = new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = URL.createObjectURL(ph.blob); });
+  const src = ph.mode === "video" ? ph.poster : ph.blob; // 動画は最初の場面の画像
+  const pr = new Promise((res) => { if (!src) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = URL.createObjectURL(src); });
   imgCache.set(ph.id, pr);
   return pr;
 }
@@ -199,6 +200,7 @@ async function drawAligned(cv, ph, lines, W = 900, H = 1200) {
   const c = cv.getContext("2d");
   c.fillStyle = "#e9e5da"; c.fillRect(0, 0, W, H);
   const img = await loadImg(ph);
+  if (!img) return;
   const pl = placement(ph, W, H);
   c.drawImage(img, pl.dx, pl.dy, ph.w * pl.k, ph.h * pl.k);
   if (lines && ph.lm) drawLines(c, ph, pl, W, H);
@@ -258,14 +260,15 @@ const fmtDate = (d) => d.replace(/^\d{4}-0?(\d+)-0?(\d+)$/, "$1/$2");
 const STAGE = { pre: "施術前", post: "施術後" };
 // 同じ日の写真は同じ「回」として数える
 const visitNo = (ph) => [...new Set(cur.photos.map((p) => p.date))].indexOf(ph.date) + 1;
-const label = (ph) => `${visitNo(ph)}回目 ${fmtDate(ph.date)}${ph.stage ? " " + STAGE[ph.stage] : ""}`;
+const label = (ph) => `${visitNo(ph)}回目 ${fmtDate(ph.date)}${ph.stage ? " " + STAGE[ph.stage] : ""}${ph.motion ? " " + ph.motion : ""}`;
 const shortLabel = (ph) => `${visitNo(ph)}回目${ph.stage ? "・" + STAGE[ph.stage].slice(2) : ""}`;
 const stageOrder = (s) => (s === "pre" ? 0 : s === "post" ? 2 : 1);
 function busy(msg) { $("busyMsg").textContent = msg; $("busy").classList.toggle("hidden", !msg); }
 
 // ---------- 画面 ----------
 let cur = { patient: null, mode: "face", photos: [], a: null, b: null, view: "sbs" };
-const MODE_NAME = { face: "顔（正面）", front: "姿勢（正面）", side: "姿勢（横）" };
+const MODE_NAME = { face: "顔（正面）", front: "姿勢（正面）", side: "姿勢（横）", video: "動画" };
+const isVid = () => cur.mode === "video";
 
 function show(id) {
   ["home", "menu", "patient"].forEach((s) => $(s).classList.toggle("hidden", s !== id));
@@ -333,12 +336,22 @@ $("modeTabs").onclick = (e) => { const m = e.target.dataset.m; if (m) loadMode(m
 $("viewTabs").onclick = (e) => { const v = e.target.dataset.v; if (v) { cur.view = v; renderCompare(); } };
 
 async function loadMode(mode, keep) {
+  stopPlay();
   cur.mode = mode;
+  $("pickFile").accept = mode === "video" ? "video/*" : "image/*";
+  $("shootBtn").textContent = mode === "video" ? "🎥 動画を撮る" : "📷 撮影する";
+  $("pickBtn").textContent = mode === "video" ? "動画から追加" : "写真から追加";
+  $("labA").textContent = `比べる${mode === "video" ? "動画" : "写真"}（左）`; $("labB").textContent = `比べる${mode === "video" ? "動画" : "写真"}（右）`;
   [...$("modeTabs").children].forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
   cur.photos = (await photosOf(cur.patient.id)).filter((p) => p.mode === mode).sort((a, b) => a.date.localeCompare(b.date) || stageOrder(a.stage) - stageOrder(b.stage) || (a.created || 0) - (b.created || 0));
   cur.photos.forEach((p) => (p.metrics = computeMetrics(p))); // 計算式を直したときも最新の式で出す
   const has = (id) => cur.photos.some((p) => p.id === id);
   if (!keep || !has(cur.a)) cur.a = cur.photos[0]?.id;
+  if (!keep && mode === "video" && cur.photos.length) { // 動画は「最新」と「同じ動きの一番古いもの」を比べる
+    const last = cur.photos.at(-1);
+    const same = cur.photos.find((p) => p.motion === last.motion && p.id !== last.id);
+    cur.a = (same || cur.photos[0]).id;
+  }
   if (!keep || !has(cur.b) || cur.b === cur.a) cur.b = cur.photos.at(-1)?.id;
   const ix = (id) => cur.photos.findIndex((p) => p.id === id);
   if (ix(cur.a) > ix(cur.b)) [cur.a, cur.b] = [cur.b, cur.a]; // 古い方を左に
@@ -354,38 +367,52 @@ function renderStrip() {
     drawAligned(cv, ph, false, 222, 296); // 一覧も体の大きさ・位置をそろえて出す
     const cap = document.createElement("div"); cap.textContent = `${visitNo(ph)}回目 ${fmtDate(ph.date)}`;
     if (ph.stage) { const st = document.createElement("div"); st.className = "st " + ph.stage; st.textContent = STAGE[ph.stage]; cap.append(st); }
+    if (ph.motion) { const mv = document.createElement("div"); mv.className = "mv"; mv.textContent = ph.motion; cap.append(mv); }
     const tag = document.createElement("span"); tag.className = "tag";
-    tag.textContent = (ph.id === cur.a ? "左" : ph.id === cur.b ? "右" : "") + (ph.lm ? "" : "?");
+    tag.textContent = (ph.id === cur.a ? "左" : ph.id === cur.b ? "右" : "") + (ph.lm || ph.mode === "video" ? "" : "?");
     f.onclick = () => editPhoto(ph);
     f.append(cv, cap); if (tag.textContent) f.append(tag);
     s.append(f);
   });
-  const noLm = cur.photos.filter((p) => !p.lm).length;
+  const noLm = isVid() ? 0 : cur.photos.filter((p) => !p.lm).length;
   $("stripNote").textContent = !cur.photos.length ? `${MODE_NAME[cur.mode]}の写真はまだありません。`
     : (cur.photos.length < 2 ? "2回目を撮ると、比べられます。" : "")
-      + "写真をタップすると、撮影日・施術前後の変更や、比べる写真の選択ができます。体の大きさと位置は自動でそろえて表示します。"
+      + (isVid() ? "動画をタップすると、撮影日・施術前後・動きの名前・開始の場面の変更や、比べる動画の選択ができます。動画は1本20秒までです。"
+        : "写真をタップすると、撮影日・施術前後の変更や、比べる写真の選択ができます。体の大きさと位置は自動でそろえて表示します。")
       + (noLm ? `「?」の写真は${cur.mode === "face" ? "顔" : "体"}が見つからず、そろえる・数字を出すことができません。` : "");
 }
 
 // ---------- 写真の情報（撮影日・施術前後）の入力 ----------
 // ph があれば編集（プレビュー・比べる・保存・削除つき）、なければ取り込み時の入力
-function askInfo({ ph, date, stage, title }) {
+function askInfo({ ph, date, stage, title, video, motion, cancelText }) {
   return new Promise((done) => {
-    let st = stage || "";
+    let st = stage || "", start = ph?.start || 0;
+    $("dlgCancel").textContent = cancelText || "やめる";
+    $("dlgMotionWrap").classList.toggle("hidden", !video);
+    $("dlgMotion").value = motion || "";
+    const dv = $("dlgVid");
+    $("dlgVidWrap").classList.toggle("hidden", !(ph && video));
+    if (ph && video) {
+      dv.src = vurl(ph);
+      dv.onloadedmetadata = () => { dv.currentTime = start; };
+      $("dlgStart").onclick = () => { start = dv.currentTime; $("dlgNote").textContent = `開始：${start.toFixed(1)}秒の場面`; };
+    }
     $("dlgTitle").textContent = title;
     $("dlgDate").value = date;
     const paint = () => [...$("dlgStage").children].forEach((b) => b.classList.toggle("on", b.dataset.s === st));
     paint();
     $("dlgStage").onclick = (e) => { if (e.target.dataset.s != null) { st = e.target.dataset.s; paint(); } };
     $("dlgEdit").classList.toggle("hidden", !ph);
-    $("dlgCv").classList.toggle("hidden", !ph);
-    $("dlgNote").textContent = ph ? (ph.lm ? "大きさと位置をそろえた状態" : "体が見つからないため、そろえていません") : "";
-    if (ph) drawAligned($("dlgCv"), ph, false, 600, 800);
+    $("dlgCv").classList.toggle("hidden", !ph || video);
+    $("dlgSave").classList.toggle("hidden", !!video);
+    $("dlgNote").textContent = video ? (ph ? `開始：${start.toFixed(1)}秒の場面` : "") : ph ? (ph.lm ? "大きさと位置をそろえた状態" : "体が見つからないため、そろえていません") : "";
+    if (ph && !video) drawAligned($("dlgCv"), ph, false, 600, 800);
     $("dlg").classList.remove("hidden");
     const fin = (action) => () => {
       $("dlg").classList.add("hidden");
+      dv.pause(); dv.removeAttribute("src"); dv.load();
       const d = $("dlgDate").value;
-      done({ action, date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date, stage: st });
+      done({ action, date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date, stage: st, motion: $("dlgMotion").value.trim(), start });
     };
     $("dlgOk").onclick = fin("ok"); $("dlgCancel").onclick = fin("cancel");
     $("dlgL").onclick = fin("left"); $("dlgR").onclick = fin("right");
@@ -394,15 +421,18 @@ function askInfo({ ph, date, stage, title }) {
   });
 }
 async function editPhoto(ph) {
-  const r = await askInfo({ ph, date: ph.date, stage: ph.stage, title: label(ph) });
+  const video = ph.mode === "video";
+  const r = await askInfo({ ph, date: ph.date, stage: ph.stage, title: label(ph), video, motion: ph.motion });
   if (r.action === "cancel") return;
   if (r.action === "delete") {
-    if (!confirm("この写真を削除しますか？（元に戻せません）")) return;
+    if (!confirm(`この${video ? "動画" : "写真"}を削除しますか？（元に戻せません）`)) return;
     await del("photos", ph.id); return loadMode(cur.mode, true);
   }
-  if (r.date !== ph.date || r.stage !== (ph.stage || "")) {
+  {
     const { metrics, ...rest } = ph;
-    await put("photos", { ...rest, date: r.date, stage: r.stage });
+    const upd = { ...rest, date: r.date, stage: r.stage };
+    if (video) { upd.motion = r.motion; upd.start = r.start; }
+    await put("photos", upd);
   }
   if (r.action === "left") cur.a = ph.id;
   if (r.action === "right") cur.b = ph.id;
@@ -436,6 +466,9 @@ async function renderCompare() {
   if (!ok) return;
   fillSelect($("selA"), cur.a); fillSelect($("selB"), cur.b);
   const A = cur.photos.find((p) => p.id === cur.a), B = cur.photos.find((p) => p.id === cur.b);
+  $("photoCmp").classList.toggle("hidden", isVid());
+  $("vVid").classList.toggle("hidden", !isVid());
+  if (isVid()) return setupVideos(A, B);
   const lines = $("showLines").checked;
   [...$("viewTabs").children].forEach((b) => b.classList.toggle("on", b.dataset.v === cur.view));
   $("vSbs").classList.toggle("hidden", cur.view !== "sbs");
@@ -511,6 +544,102 @@ function renderChart() {
   $("chart").insertAdjacentHTML("beforeend", '<p class="note">左右差・傾きの大きさ（0に近いほどそろっている）</p>');
 }
 
+// ---------- 動画 ----------
+const vidURL = new Map();
+function vurl(ph) { if (!vidURL.has(ph.id)) vidURL.set(ph.id, URL.createObjectURL(ph.blob)); return vidURL.get(ph.id); }
+// 最初の場面を画像にして一覧に使う
+async function probeVideo(blob) {
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = "auto";
+  const url = URL.createObjectURL(blob);
+  v.src = url;
+  try {
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("timeout")), 10000);
+      v.onloadeddata = () => { clearTimeout(t); res(); };
+      v.onerror = () => { clearTimeout(t); rej(new Error("動画を読み込めませんでした")); };
+      v.play().then(() => v.pause()).catch(() => {});
+    });
+    v.pause();
+    if (!isFinite(v.duration)) { // 長さが分からない動画は、いったん最後まで飛ばして長さを知る
+      v.currentTime = 1e7;
+      await new Promise((r) => { v.ondurationchange = () => isFinite(v.duration) && r(); setTimeout(r, 3000); });
+    }
+    const d = isFinite(v.duration) ? v.duration : null;
+    v.currentTime = Math.min(0.1, (d || 1) / 2);
+    await new Promise((r) => { v.onseeked = r; setTimeout(r, 1500); });
+    const s = Math.min(1, 600 / Math.max(v.videoWidth, v.videoHeight));
+    const cv = document.createElement("canvas");
+    cv.width = Math.round(v.videoWidth * s); cv.height = Math.round(v.videoHeight * s);
+    cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
+    const poster = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.8));
+    return { poster, w: cv.width, h: cv.height, duration: d };
+  } finally { v.removeAttribute("src"); v.load(); URL.revokeObjectURL(url); }
+}
+async function saveVideo(blob, { date, stage, motion }, durHint) {
+  let info = { poster: null, w: 3, h: 4, duration: null };
+  try { info = await probeVideo(blob); } catch (e) { console.error(e); }
+  const ph = { id: uid(), patientId: cur.patient.id, mode: "video", date, stage: stage || "", motion: motion || "", start: 0,
+    created: Date.now(), w: info.w, h: info.h, blob, poster: info.poster, duration: info.duration ?? durHint ?? null, lm: null };
+  await put("photos", ph);
+}
+
+// 左右を同時に再生（時計を1つにして、ずれたら合わせ直す）
+const vp = { t: 0, t0: 0, p0: 0, rate: 1, playing: false, raf: 0, A: null, B: null };
+const pairs = () => [[$("vdA"), vp.A], [$("vdB"), vp.B]];
+const lenOf = (v, ph) => Math.max(0, ((isFinite(v.duration) && v.duration) || ph.duration || 0) - (ph.start || 0));
+const maxLen = () => Math.max(0.1, ...pairs().map(([v, ph]) => (ph ? lenOf(v, ph) : 0)));
+async function setupVideos(A, B) {
+  stopPlay();
+  vp.A = A; vp.B = B;
+  for (const [v, ph, cap] of [[$("vdA"), A, "vcapA"], [$("vdB"), B, "vcapB"]]) {
+    $(cap).textContent = label(ph);
+    if (v.dataset.id !== ph.id) {
+      v.dataset.id = ph.id; v.src = vurl(ph);
+      v.poster = (await loadImg(ph))?.src || "";
+      v.onloadedmetadata = () => { $("vT").max = maxLen(); seekBoth(vp.t); };
+    }
+  }
+  $("vT").max = maxLen();
+  seekBoth(0);
+}
+function seekBoth(t) {
+  vp.t = t; $("vT").value = t;
+  for (const [v, ph] of pairs()) if (ph && v.readyState >= 1) v.currentTime = (ph.start || 0) + Math.min(t, lenOf(v, ph));
+}
+function stopPlay() {
+  cancelAnimationFrame(vp.raf); vp.playing = false;
+  $("vdA").pause(); $("vdB").pause();
+  $("vPlay").textContent = "▶ 同時に再生";
+}
+function tick() {
+  const t = vp.t0 + ((performance.now() - vp.p0) / 1000) * vp.rate, max = maxLen();
+  if (t >= max) { stopPlay(); seekBoth(max); return; }
+  vp.t = t; $("vT").value = t;
+  for (const [v, ph] of pairs()) {
+    const L = lenOf(v, ph), want = (ph.start || 0) + Math.min(t, L);
+    if (t >= L) { if (!v.paused) v.pause(); continue; }
+    if (v.paused) v.play().catch(() => {});
+    if (Math.abs(v.currentTime - want) > 0.25) v.currentTime = want;
+  }
+  vp.raf = requestAnimationFrame(tick);
+}
+$("vPlay").onclick = () => {
+  if (vp.playing) return stopPlay();
+  if (vp.t >= maxLen() - 0.05) seekBoth(0);
+  vp.playing = true; vp.t0 = vp.t; vp.p0 = performance.now();
+  for (const [v] of pairs()) { v.playbackRate = vp.rate; v.play().catch(() => {}); }
+  $("vPlay").textContent = "❚❚ 止める";
+  tick();
+};
+$("vSpeed").onclick = () => {
+  vp.rate = vp.rate === 1 ? 0.5 : 1;
+  $("vSpeed").textContent = vp.rate === 1 ? "ゆっくり（½）" : "ふつうの速さ";
+  vp.t0 = vp.t; vp.p0 = performance.now();
+  for (const [v] of pairs()) v.playbackRate = vp.rate;
+};
+$("vT").oninput = () => { stopPlay(); seekBoth(+$("vT").value); };
+
 // ---------- 結果シート ----------
 $("sheetBtn").onclick = async () => {
   const A = cur.photos.find((p) => p.id === cur.a), B = cur.photos.find((p) => p.id === cur.b);
@@ -569,17 +698,56 @@ $("shootBtn").onclick = async () => {
   camStage = cur.photos.some((p) => p.date === today() && p.stage === "pre") ? "post" : "pre";
   paintCamStage();
   const last = cur.photos.at(-1);
-  if (last) { const im = await loadImg(last); $("ghost").src = im.src; $("ghost").classList.remove("hidden"); }
+  const im = last && (await loadImg(last));
+  if (im) { $("ghost").src = im.src; $("ghost").classList.remove("hidden"); }
   else $("ghost").classList.add("hidden");
   $("ghost").style.opacity = $("ghostR").value / 100;
   $("cam").classList.remove("hidden");
   try { await startCam(); } catch (e) { alert("カメラを使えませんでした。設定でカメラを許可してください。"); closeCam(); }
 };
 function closeCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; $("cam").classList.add("hidden"); }
-$("camClose").onclick = closeCam;
-$("flipBtn").onclick = () => { facing = facing === "environment" ? "user" : "environment"; startCam(); };
+$("camClose").onclick = () => {
+  if (rec) { rec.onstop = null; if (rec.state === "recording") rec.stop(); rec = null; resetRecUI(); } // 録画中にやめたら捨てる
+  closeCam();
+};
+$("flipBtn").onclick = () => {
+  if (rec) return; facing = facing === "environment" ? "user" : "environment"; startCam(); };
 $("ghostR").oninput = () => ($("ghost").style.opacity = $("ghostR").value / 100);
+let rec = null, recT0 = 0, recTimer = 0;
+function resetRecUI() { clearInterval(recTimer); $("shutter").classList.remove("recording"); $("rec").classList.add("hidden"); }
+function toggleRec() {
+  if (rec) { if (rec.state === "recording") rec.stop(); return; }
+  if (!stream || typeof MediaRecorder === "undefined") return alert("この端末では動画を撮れませんでした。「動画から追加」を使ってください。");
+  const type = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"].find((t) => MediaRecorder.isTypeSupported?.(t));
+  const chunks = [];
+  try { rec = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 2_500_000 } : {}); }
+  catch { rec = null; return alert("この端末では動画を撮れませんでした。「動画から追加」を使ってください。"); }
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  rec.onstop = async () => {
+    const dur = (Date.now() - recT0) / 1000, r0 = rec;
+    rec = null; resetRecUI(); closeCam();
+    const blob = new Blob(chunks, { type: r0.mimeType || type || "video/mp4" });
+    let r = { date: today(), stage: camStage, motion: cur.photos.at(-1)?.motion };
+    for (;;) { // 「保存しない」→「いいえ」なら入力にもどる
+      r = await askInfo({ ...r, video: true, title: "撮った動画", cancelText: "保存しない" });
+      if (r.action !== "cancel") break;
+      if (confirm("この動画を保存せずに捨てますか？")) return;
+    }
+    busy("動画を保存しています…");
+    try { await saveVideo(blob, r, dur); await touchPatient(); await loadMode(cur.mode); }
+    catch (e) { alert("保存できませんでした：" + e.message); }
+    busy("");
+  };
+  rec.start(250); recT0 = Date.now();
+  $("shutter").classList.add("recording"); $("rec").classList.remove("hidden");
+  recTimer = setInterval(() => {
+    const s = (Date.now() - recT0) / 1000;
+    $("rec").textContent = `● 録画中 ${s.toFixed(1)}秒（最長20秒）`;
+    if (s >= 20 && rec?.state === "recording") rec.stop();
+  }, 100);
+}
 $("shutter").onclick = async () => {
+  if (isVid()) return toggleRec();
   const v = $("video");
   if (!v.videoWidth) return;
   const vw = v.videoWidth, vh = v.videoHeight;
@@ -614,6 +782,17 @@ $("pickBtn").onclick = () => $("pickFile").click();
 $("pickFile").onchange = async () => {
   const files = [...$("pickFile").files]; $("pickFile").value = "";
   if (!files.length) return;
+  if (isVid()) {
+    const big = files.filter((f) => f.size > 150e6);
+    if (big.length && !confirm(`大きい動画があります（${Math.round(big[0].size / 1e6)}MB）。iPhoneの空きが少ないと保存できないことがあります。続けますか？`)) return;
+    const r = await askInfo({ date: today(), stage: "", video: true, motion: cur.photos.at(-1)?.motion, title: `${files.length}本の動画を追加` });
+    if (r.action !== "ok") return;
+    for (const [i, f] of files.entries()) {
+      busy(`動画を保存しています…（${i + 1}/${files.length}）`);
+      try { await saveVideo(f, r); } catch (e) { alert(`${f.name} を保存できませんでした`); }
+    }
+    busy(""); await touchPatient(); return loadMode(cur.mode);
+  }
   const r = await askInfo({ date: today(), stage: "", title: `${files.length}枚の写真を追加` });
   if (r.action !== "ok") return;
   const { date, stage } = r;
@@ -632,7 +811,7 @@ const b64 = (blob) => new Promise((r) => { const f = new FileReader(); f.onload 
 $("exportBtn").onclick = async () => {
   busy("書き出しています…");
   const patients = await all("patients");
-  const photos = await Promise.all((await all("photos")).map(async (p) => ({ ...p, blob: await b64(p.blob) })));
+  const photos = await Promise.all((await all("photos")).map(async (p) => ({ ...p, blob: await b64(p.blob), poster: p.poster ? await b64(p.poster) : null })));
   const blob = new Blob([JSON.stringify({ app: "keika-shashin", v: 1, at: Date.now(), patients, photos })], { type: "application/json" });
   busy("");
   const file = new File([blob], `経過写真バックアップ_${today()}.json`, { type: "application/json" });
@@ -646,10 +825,10 @@ $("importFile").onchange = async () => {
   try {
     const data = JSON.parse(await f.text());
     if (data.app !== "keika-shashin") throw new Error("このツールのバックアップではありません");
-    if (!confirm(`患者さん${data.patients.length}人・写真${data.photos.length}枚を読み込みます。同じデータは上書きされます。`)) return;
+    if (!confirm(`患者さん${data.patients.length}人・写真と動画${data.photos.length}件を読み込みます。同じデータは上書きされます。`)) return;
     busy("読み込んでいます…");
     for (const p of data.patients) await put("patients", p);
-    for (const p of data.photos) await put("photos", { ...p, blob: await (await fetch(p.blob)).blob() });
+    for (const p of data.photos) await put("photos", { ...p, blob: await (await fetch(p.blob)).blob(), poster: p.poster ? await (await fetch(p.poster)).blob() : null });
     busy(""); alert("読み込みました"); show("home");
   } catch (e) { busy(""); alert("読み込めませんでした：" + e.message); }
 };

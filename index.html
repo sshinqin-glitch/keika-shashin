@@ -27,7 +27,7 @@ main{padding:14px;padding-bottom:calc(env(safe-area-inset-bottom) + 40px);max-wi
 .plist .card b{flex:1}
 .plist small,.note{color:var(--sub);font-size:13px}
 .tabs{display:flex;gap:6px;margin:6px 0 10px}
-.tabs button{flex:1;padding:10px 4px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px}
+.tabs button{flex:1;white-space:nowrap;padding:10px 2px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px}
 .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
 .strip figure{margin:0;flex:0 0 74px;text-align:center;font-size:11px;position:relative}
@@ -73,6 +73,12 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 #cam .stage{display:flex;gap:6px;margin-bottom:8px}
 #cam .stage button{flex:1;padding:8px;border-radius:10px;border:1px solid #fff6;background:none;color:#fff;font-size:15px}
 #cam .stage button.on.pre{background:#2c5aa0;border-color:#2c5aa0}#cam .stage button.on.post{background:#c26a00;border-color:#c26a00}
+.vbox{aspect-ratio:3/4;background:#000;border-radius:10px;overflow:hidden}
+.vbox video{width:100%;height:100%;object-fit:contain;display:block}
+.strip .mv{font-size:10px;color:var(--sub);max-width:74px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#dlgVid{display:block;width:62%;margin:0 auto 6px;aspect-ratio:3/4;background:#000;border-radius:10px;object-fit:contain}
+#cam .shutter.recording{background:#e33;box-shadow:inset 0 0 0 10px #000}
+#cam .rec{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:#c00d;color:#fff;padding:4px 12px;border-radius:14px;font-size:14px;white-space:nowrap}
 .busy{position:fixed;inset:0;background:#0006;z-index:30;display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px}
 .busy div{background:#000c;padding:16px 22px;border-radius:12px}
 </style>
@@ -111,9 +117,10 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 <!-- 患者さん -->
 <section id="patient" class="hidden">
   <div class="tabs" id="modeTabs">
-    <button data-m="face" class="on">顔（正面）</button>
-    <button data-m="front">姿勢（正面）</button>
-    <button data-m="side">姿勢（横）</button>
+    <button data-m="face" class="on">顔</button>
+    <button data-m="front">姿勢・正面</button>
+    <button data-m="side">姿勢・横</button>
+    <button data-m="video">動画</button>
   </div>
   <div class="row">
     <button class="btn y" id="shootBtn">📷 撮影する</button>
@@ -125,9 +132,10 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 
   <div id="cmpArea" class="hidden">
     <div class="row">
-      <div><label class="l">比べる写真（左）</label><select id="selA"></select></div>
-      <div><label class="l">比べる写真（右）</label><select id="selB"></select></div>
+      <div><label class="l" id="labA">比べる写真（左）</label><select id="selA"></select></div>
+      <div><label class="l" id="labB">比べる写真（右）</label><select id="selB"></select></div>
     </div>
+    <div id="photoCmp">
     <div class="tabs" id="viewTabs">
       <button data-v="sbs" class="on">ならべる</button>
       <button data-v="slide">スライド</button>
@@ -141,6 +149,13 @@ table.m th:first-child,table.m td:first-child{text-align:left}
     <div class="card"><b>数字の変化</b><table class="m" id="mTable"></table><p class="note" id="mNote"></p></div>
     <div class="card chart"><b>回ごとの変化</b><div id="chart"></div></div>
     <button class="btn y" id="sheetBtn">結果シートを作る（患者さんにお渡し用）</button>
+    </div>
+    <div id="vVid" class="hidden">
+      <div class="sbs"><div><div class="vbox"><video id="vdA" playsinline muted preload="auto"></video></div><div class="cap" id="vcapA"></div></div><div><div class="vbox"><video id="vdB" playsinline muted preload="auto"></video></div><div class="cap" id="vcapB"></div></div></div>
+      <input type="range" id="vT" min="0" max="10" step="0.01" value="0" style="width:100%;margin:10px 0 2px">
+      <div class="row"><button class="btn y" id="vPlay">▶ 同時に再生</button><button class="btn sub" id="vSpeed">ゆっくり（½）</button></div>
+      <p class="note">動き始めの場面がずれているときは、動画をタップした画面の「今の場面を開始にする」で合わせられます。下のつまみで少しずつ動かして見ることもできます。</p>
+    </div>
   </div>
 
   <div class="card">
@@ -153,7 +168,7 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 
 <!-- カメラ -->
 <div id="cam" class="hidden">
-  <div class="view"><video id="video" playsinline muted autoplay></video><img class="ghost" id="ghost" alt=""><div class="grid"></div><div class="level" id="level">傾きを見るには「水平器」をタップ</div></div>
+  <div class="view"><video id="video" playsinline muted autoplay></video><img class="ghost" id="ghost" alt=""><div class="grid"></div><div class="rec hidden" id="rec"></div><div class="level" id="level">傾きを見るには「水平器」をタップ</div></div>
   <div class="bar">
     <div class="stage" id="camStage"><button data-s="pre">施術前</button><button data-s="post">施術後</button></div>
     <div class="row" style="font-size:13px;gap:10px;align-items:center"><span style="flex:0 0 auto">前回のうす影</span><input type="range" id="ghostR" min="0" max="80" value="40"></div>
@@ -168,8 +183,12 @@ table.m th:first-child,table.m td:first-child{text-align:left}
 <div class="dlgbg hidden" id="dlg"><div class="dlg">
   <h2 id="dlgTitle">写真の情報</h2>
   <canvas id="dlgCv"></canvas>
+  <div id="dlgVidWrap"><video id="dlgVid" playsinline muted controls preload="auto"></video>
+    <button class="btn sub" id="dlgStart">今の場面を開始にする</button></div>
   <p class="note" id="dlgNote" style="text-align:center;margin:0 0 6px"></p>
   <label class="l">撮影日</label><input type="date" id="dlgDate">
+  <div id="dlgMotionWrap"><label class="l">動きの名前</label><input type="text" id="dlgMotion" list="motions" placeholder="例：腕を上げる（前から）"></div>
+  <datalist id="motions"><option value="腕を上げる（前から）"><option value="腕を上げる（横から）"><option value="前にかがむ"><option value="後ろにそる"><option value="首を横に倒す"><option value="首を回す"><option value="体を横に倒す"><option value="体をひねる"><option value="歩く"></datalist>
   <label class="l">施術の前・後</label>
   <div class="tabs" id="dlgStage"><button data-s="pre" class="pre">施術前</button><button data-s="post" class="post">施術後</button><button data-s="">指定なし</button></div>
   <div id="dlgEdit">
