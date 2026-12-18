@@ -96,7 +96,15 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 function distToLine(p, a, b) {
   return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / dist(a, b);
 }
-const P = (ph) => (i) => ({ x: ph.lm[i][0] * ph.w, y: ph.lm[i][1] * ph.h, v: ph.lm[i][2] });
+// 手で回した角度（度）。点も同じだけ回すので、線と数字は見えている向きで出る
+const angOf = (ph) => (ph.mode === "video" ? 0 : (ph.adj?.r || 0) + (ph.adj?.q || 0) * 90);
+const P = (ph) => {
+  const t = (angOf(ph) * Math.PI) / 180, cs = Math.cos(t), sn = Math.sin(t), cx = ph.w / 2, cy = ph.h / 2;
+  return (i) => {
+    const x = ph.lm[i][0] * ph.w - cx, y = ph.lm[i][1] * ph.h - cy;
+    return { x: cx + x * cs - y * sn, y: cy + x * sn + y * cs, v: ph.lm[i][2] };
+  };
+};
 
 function sideOf(ph) {
   const p = P(ph);
@@ -177,7 +185,7 @@ function judge(m, a, b) {
 }
 
 // ---------- そろえて描く ----------
-// 基準点と基準の長さをそろえる（回転はしない＝傾きの数字を消さないため）
+// 基準点と基準の長さをそろえる（自動では回さない＝傾きの数字を消さないため。手で回したときだけ回す）
 function anchorOf(ph) {
   if (!ph.lm) return null;
   const p = P(ph);
@@ -192,7 +200,7 @@ function anchorOf(ph) {
 }
 function placement(ph, W, H) {
   const an = anchorOf(ph);
-  if (!an || !an.L) { const k = Math.max(W / ph.w, H / ph.h); return withAdj(ph, W, H, { k, dx: (W - ph.w * k) / 2, dy: (H - ph.h * k) / 2 }); }
+  if (!an || !an.L) { const odd = Math.round(angOf(ph) / 90) % 2 !== 0, bw = odd ? ph.h : ph.w, bh = odd ? ph.w : ph.h, k = Math.max(W / bw, H / bh); return withAdj(ph, W, H, { k, dx: (W - ph.w * k) / 2, dy: (H - ph.h * k) / 2 }); }
   const k = (an.t * H) / an.L;
   return withAdj(ph, W, H, { k, dx: W * an.fx - an.a.x * k, dy: H * an.fy - an.a.y * k });
 }
@@ -217,7 +225,9 @@ async function drawAligned(cv, ph, lines, W = 900, H = 1200) {
   const img = await loadImg(ph);
   if (!img) return;
   const pl = placement(ph, W, H);
-  c.drawImage(img, pl.dx, pl.dy, ph.w * pl.k, ph.h * pl.k);
+  const k = pl.k, cx = (ph.w * k) / 2, cy = (ph.h * k) / 2;
+  c.save(); c.translate(pl.dx + cx, pl.dy + cy); c.rotate((angOf(ph) * Math.PI) / 180);
+  c.drawImage(img, -cx, -cy, ph.w * k, ph.h * k); c.restore();
   if (lines && ph.lm) drawLines(c, ph, pl, W, H);
 }
 function drawLines(c, ph, pl, W, H) {
@@ -421,7 +431,7 @@ function askInfo({ ph, date, stage, title, video, motion, cancelText }) {
     $("dlgCv").classList.toggle("hidden", !ph || video);
     $("dlgSave").classList.toggle("hidden", !!video);
     $("dlgAdj").classList.toggle("hidden", !ph || !!video);
-    let adj = ph?.adj ? { ...ph.adj } : { s: 1, x: 0, y: 0 };
+    let adj = { s: 1, x: 0, y: 0, r: 0, q: 0, ...(ph?.adj || {}) };
     const refId = ph && (ph.id === cur.a ? cur.b : cur.a), ref = cur.photos.find((p) => p.id === refId);
     $("adjRef").parentElement.classList.toggle("hidden", !ref);
     if (ref) $("adjRefTxt").textContent = `${label(ref)} をうすく重ねる（大きさ合わせの目安）`;
@@ -440,15 +450,19 @@ function askInfo({ ph, date, stage, title, video, motion, cancelText }) {
     };
     const showS = () => { $("adjS").value = Math.round((Math.log(adj.s) / Math.log(4)) * 100); $("adjTxt").textContent = Math.round(adj.s * 100) + "%"; };
     $("adjS").oninput = () => { adj.s = Math.pow(4, $("adjS").value / 100); $("adjTxt").textContent = Math.round(adj.s * 100) + "%"; preview(); };
+    const showR = () => { $("adjR").value = adj.r; $("adjRTxt").textContent = (adj.r > 0 ? "+" : "") + adj.r.toFixed(1) + "°"; };
+    $("adjR").oninput = () => { adj.r = +$("adjR").value; showR(); preview(); };
+    $("adjRL").onclick = () => { adj.q = (adj.q + 3) % 4; preview(); };
+    $("adjRR").onclick = () => { adj.q = (adj.q + 1) % 4; preview(); };
     $("adjRef").onchange = preview;
-    $("adjReset").onclick = () => { adj = { s: 1, x: 0, y: 0 }; showS(); preview(); };
+    $("adjReset").onclick = () => { adj = { s: 1, x: 0, y: 0, r: 0, q: 0 }; showS(); showR(); preview(); };
     $("dlgCv").onpointerdown = (e) => {
       const r = $("dlgCv").getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, ax = adj.x, ay = adj.y;
       const mv = (ev) => { adj.x = ax + (ev.clientX - x0) / r.width; adj.y = ay + (ev.clientY - y0) / r.height; preview(); };
       const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up); };
       addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
     };
-    showS();
+    showS(); showR();
     $("dlgNote").textContent = video ? (ph ? `開始：${start.toFixed(1)}秒の場面` : "") : ph ? (ph.lm ? "大きさと位置をそろえた状態" : "体が見つからないため、そろえていません") : "";
     if (ph && !video) preview();
     $("dlg").classList.remove("hidden");
@@ -457,7 +471,7 @@ function askInfo({ ph, date, stage, title, video, motion, cancelText }) {
       dv.pause(); dv.removeAttribute("src"); dv.load();
       const d = $("dlgDate").value;
       done({ action, date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date, stage: st, motion: $("dlgMotion").value.trim(), start,
-        adj: adj.s === 1 && !adj.x && !adj.y ? null : adj });
+        adj: adj.s === 1 && !adj.x && !adj.y && !adj.r && !adj.q ? null : adj });
     };
     $("dlgOk").onclick = fin("ok"); $("dlgCancel").onclick = fin("cancel");
     $("dlgL").onclick = fin("left"); $("dlgR").onclick = fin("right");
@@ -477,7 +491,10 @@ async function editPhoto(ph) {
     const { metrics, ...rest } = ph;
     const upd = { ...rest, date: r.date, stage: r.stage };
     if (video) { upd.motion = r.motion; upd.start = r.start; }
-    else if (r.action !== "cancel") { if (r.adj) upd.adj = r.adj; else delete upd.adj; }
+    else if (r.action !== "cancel") {
+      if (r.adj?.q) { await turnPhoto(upd, r.adj.q); r.adj.q = 0; if (r.adj.s === 1 && !r.adj.x && !r.adj.y && !r.adj.r) r.adj = null; }
+      if (r.adj) upd.adj = r.adj; else delete upd.adj;
+    }
     await save("photos", upd);
   }
   if (r.action === "left") cur.a = ph.id;
@@ -487,6 +504,22 @@ async function editPhoto(ph) {
     if (r.action === "left") cur.b = o?.id; else cur.a = o?.id;
   }
   await loadMode(cur.mode, true);
+}
+// 90°ずつ回すときは画像そのものを回す（横向きで体が見つからなかった写真も、探し直せるように）
+async function turnPhoto(ph, q) {
+  const img = await loadImg(ph);
+  if (!img) return;
+  const odd = q % 2 === 1, W = odd ? ph.h : ph.w, H = odd ? ph.w : ph.h;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  c.translate(W / 2, H / 2); c.rotate((q * Math.PI) / 2); c.drawImage(img, -ph.w / 2, -ph.h / 2);
+  const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.92));
+  if (!blob) return;
+  const turn = ([x, y, v]) => (q === 1 ? [1 - y, x, v] : q === 2 ? [1 - x, 1 - y, v] : [y, 1 - x, v]);
+  let lm = ph.lm ? ph.lm.map(turn) : null;
+  if (!lm) { try { lm = await findLandmarks(cv, ph.mode); } catch (e) { console.error(e); } }
+  Object.assign(ph, { blob, w: W, h: H, lm });
+  imgCache.delete(ph.id);
 }
 async function saveAligned(ph) {
   const cv = document.createElement("canvas");
